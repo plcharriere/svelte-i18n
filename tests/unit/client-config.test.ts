@@ -6,6 +6,7 @@ import {
 	setClientTenantConfig,
 	setCurrentConfig
 } from '../../src/lib/config.ts';
+import { getConfigVersion } from '../../src/lib/config-version.svelte.ts';
 import type { ClientI18nConfig } from '../../src/lib/types.ts';
 
 // The client-side counterpart of the server's AsyncLocalStorage scope: a multi-tenant page ships a
@@ -56,5 +57,20 @@ describe('setClientTenantConfig', () => {
 	it('reconstructs an empty loaders map (the client never loads via loaders)', () => {
 		setClientTenantConfig(tenantClientConfig());
 		expect(getCurrentConfig().loaders).toEqual({});
+	});
+});
+
+describe('config version (reactivity marker)', () => {
+	it('bumps when the tenant config changes or clears, not on an identical payload', () => {
+		setClientTenantConfig(undefined);
+		const v0 = getConfigVersion();
+		setClientTenantConfig(tenantClientConfig());
+		expect(getConfigVersion()).toBe(v0 + 1);
+		setClientTenantConfig(tenantClientConfig());
+		expect(getConfigVersion()).toBe(v0 + 1);
+		setClientTenantConfig(undefined);
+		expect(getConfigVersion()).toBe(v0 + 2);
+		setClientTenantConfig(undefined);
+		expect(getConfigVersion()).toBe(v0 + 2);
 	});
 });

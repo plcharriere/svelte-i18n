@@ -184,7 +184,7 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 
 - **Typed keys + params**, merged across every locale.
 - **Three routing modes** — `path` / `cookie` / `domain`.
-- **Locale variants** — `en-GB → en → default`, partial dictionaries supported.
+- **Locale variants** — `en-GB → en → default`, partial dictionaries supported. Inherited messages format with the variant's own plural, number and date rules (an `en-GB` page shows `5 Nov 2026`). A cross-language fallback to the default locale keeps the default's rules.
 - **Full ICU** — plural, select, selectordinal, number / date / currency formats via `intl-messageformat`.
 - **Per-route dictionary scoping** — optional Vite plugin ships only the keys each page actually uses. Landing visitors don't download admin strings. No namespaces, no opt-in lists.
 - **SSR-safe** — concurrent requests can't leak locales into each other.
@@ -210,7 +210,7 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 
 The locale helpers (`setLocale` and friends) are re-exported standalone from `@plcharriere/svelte-i18n` with loose `string` typing — use those if you don't need locale-code type-checking.
 
-Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest?, resolveConfig? })`, `runWithConfig(config, fn)`. See [Multi-tenant servers](#multi-tenant-servers).
+Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest?, resolveConfig? })`, `runWithConfig(config, fn, locale?)`. See [Multi-tenant servers](#multi-tenant-servers).
 
 Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n()` — see [Per-route scoping](#per-route-scoping).
 
@@ -226,7 +226,14 @@ The locale is the first URL segment: `/en/about`, `/fr/about`. The default langu
 
 - **Best for:** SEO-critical sites — each translation has a distinct, crawlable URL.
 - **Switching:** `setLocale('fr')` client-navigates to the equivalent `/fr/...` URL, no full reload.
-- **Internal links:** write `<a href="/about">` as-is. The library rewrites unprefixed internal hrefs to carry the active locale — both in the SSR HTML (so crawlers, hover previews, copy-link, and middle-click see `/fr/about`) and in the DOM after a client-side switch. Default-locale pages stay unprefixed.
+- **Internal links:** write `<a href="/about">` as-is. The library rewrites unprefixed internal `<a>` hrefs and `<form action>`s to carry the active locale — both in the SSR HTML (so crawlers, hover previews, copy-link, and middle-click see `/fr/about`) and in the DOM after a client-side switch. Default-locale pages stay unprefixed. Rewritten elements get a `data-i18n-href` / `data-i18n-action` attribute holding the original value.
+  - Links that already name a locale (`<a href="/es/about">` in a language switcher) are left alone.
+  - So are anchors with `download` or `rel="external"`: they point at static files or other apps, which no locale prefix serves.
+  - Other tags (`<link>`, `<area>`…) are never touched.
+- **Redirects:** `redirect(303, '/login')` from a load, action or endpoint on `/fr/account` lands on `/fr/login`. This covers page responses as well as the JSON redirects SvelteKit sends for client navigations and enhanced forms. Redirects to other origins, or to a path that already names a locale, are kept as-is.
+- **Programmatic `goto('/x')`:** it's re-issued as `goto('/fr/x')`, but without your options (`replaceState`, `noScroll`, `keepFocus`, `state`). SvelteKit doesn't expose those to `beforeNavigate`, and other `beforeNavigate` callbacks see both navigations. Pass an already-localized URL when the options matter.
+- **Locale roots** are `/fr`, not `/fr/`, matching SvelteKit's default `trailingSlash: 'never'`. On a site using `trailingSlash = 'always'`, SSR links to `/fr` get one 308 to `/fr/`. SEO links built for a request to `/fr/` keep the slash.
+- **Back/forward** follows the history entry: going back from `/fr/cart` to `/cart` lands on the default-locale page.
 - **Default-locale prefix (`/en/...` when default is `en`):** controlled by `defaultLocalePath`:
   - `'redirect'` (default) — 301 from `/en/about` to `/about` so there's one canonical URL per page.
   - `'allow'` — both `/about` and `/en/about` render. Two URLs serve the same content.
@@ -239,7 +246,7 @@ The locale is the first URL segment: `/en/about`, `/fr/about`. The default langu
 URLs stay the same across locales (`/about`). The active locale is read from a cookie (`locale` by default), with `?lang=xx` as a one-shot override that also writes the cookie.
 
 - **Best for:** apps where URL stability matters (auth flows, shared links, deep-linked state) and SEO per-language isn't a priority.
-- **Switching:** `setLocale('fr')` writes the cookie and re-runs server loads in the new locale.
+- **Switching:** `setLocale('fr')` writes the cookie and re-runs server loads in the new locale. The page switches when the new locale's data arrives, so there's no flash of fallback text.
 - **Cross-tab sync:** when a tab calls `setLocale`, every other tab on the same origin updates automatically via `BroadcastChannel`. Toggle with `syncTabs: false`; rename the channel with `syncChannel: 'my-app'` if you need to isolate from another app sharing the origin.
 
 ### `domain`
@@ -248,6 +255,7 @@ The locale is picked by `event.url.host`. Each language declares one or more `do
 
 - **Best for:** multi-region deployments where each language lives on its own domain or subdomain.
 - **Switching:** `setLocale('fr')` navigates to the configured domain for `fr`. Unmapped hosts fall back to the default (or 404, see `domainFallback`).
+- **Variants:** a variant without its own `domains` inherits its parent's list. A host belongs to the locale that declares it (e.g. `en` over an `en-GB` that inherited it), whatever the declaration order. A variant with no domain of its own gets no hreflang alternate, and `setLocale()` to it warns and does nothing.
 
 ## Config options
 
@@ -258,10 +266,11 @@ createI18n({
   defaultLocalePath: 'redirect', // 'redirect' | 'allow' | '404' — what to do with `/en/...` (path mode)
   locales: { ... },
 
-  strict: false,             // throw instead of warn on missing keys / params
+  strict: false,             // throw instead of warn on missing keys / params / fallbacks
   cookieName: 'locale',      // cookie mode only
   domainFallback: 'default', // 'default' | '404' (domain mode)
   seo: true,                 // pass `false` to suppress getSeoLinks() output
+  warnings: true,            // pass `false` to silence dev warnings (strict still throws)
 
   // cookie mode only — cross-tab locale sync via BroadcastChannel
   syncTabs: true,            // disable with `false`
@@ -287,58 +296,75 @@ export default {
 
 That's it. Your existing `hooks.server.ts` stays exactly as it was — `createI18nHandle()` with no arguments picks up the per-route manifest automatically.
 
-**What you get:** `/cart` only ships `cart.*`, `nav.*`, `common.*`, `profile.*`. Zero bytes from `admin`, `home`, `seo`, etc.
+**What you get:** `/cart` only ships `cart.*`, `nav.*`, `common.*`, `profile.*`, plus the root layout's `home.tagline`. Zero bytes from `admin`, the rest of `home`, `seo`, etc.
 
-**Limitations:** dynamic keys (`t(someVar)`) can't be discovered. Reference them as literals somewhere on the route — e.g. `t('errors.generic')` — to force them into the shipped set, or accept they'll resolve from the fallback chain instead.
+**Keep the layout load navigation-aware:** each route's keys reach the browser through the root `+layout.server.ts` load, which SvelteKit only re-runs on client navigation if it reads something that changed. `getSeoLinks({ url })` reads `url` (even with `seo: false`), so the load above re-runs. A load that only returns `locals.i18n` must touch `url` itself (`url.pathname;`). Otherwise the browser keeps the first route's keys.
 
-**Dev HMR:** edit a locale file and translations swap in place. No reload, no state loss.
+**What's scanned:** for each route, its `+page.svelte` and universal `+page.ts` / `+page.js`, every `+layout.svelte` (including `+layout@….svelte` resets), universal `+layout.ts` and `+error.svelte` above it, plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()`, `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `$lib` and every `kit.alias` entry. Calls are `t('key')`, `t("key")`, ``t(`key`)`` (no `${}`), and calls through an import alias (`import { t as tr }`). Server-only files (`+page.server.ts`…) aren't scanned: they translate against the full dictionary on the server.
+
+**Limitations:** member calls (`i18n.t('x')`) and renamed destructuring (`const { t: tr } = createI18n(…)`) aren't scanned; call the destructured `t`. Dynamic keys (`t(someVar)`) can't be discovered. Reference them as literals somewhere on the route — e.g. `t('errors.generic')` — to force them into the shipped set, or accept they'll resolve from the fallback chain instead.
+
+**Dev HMR:** edit a locale file and translations swap in place. No reload, no state loss. Start using a new key in a component and the page refetches its data, so the key shows up without a reload.
 
 ## Multi-tenant servers
 
-When one SvelteKit process serves multiple sites — each with its own `locales`, `defaultLocale`, and translations — pass `resolveConfig` to scope the active config per request:
+When one SvelteKit process serves multiple sites — each with its own `locales`, `defaultLocale`, and translations — build a config per tenant with `normalizeConfig()` and pass `resolveConfig` to scope it per request.
+
+Keep the configs in a small registry module that both hooks can import. It must be browser-safe, because `hooks.ts` also runs in the browser. Fill it from the `init` server hook so it's ready before the first request:
 
 ```ts
-// hooks.server.ts
+// src/lib/tenants.ts — imported by both hooks; no server-only imports
+import type { ResolvedI18nConfig } from '@plcharriere/svelte-i18n';
+
+export const tenantConfigs = new Map<string, ResolvedI18nConfig>();
+```
+
+```ts
+// src/hooks.server.ts
 import { normalizeConfig } from '@plcharriere/svelte-i18n';
 import { createI18nHandle } from '@plcharriere/svelte-i18n/server';
+import { tenantConfigs } from '$lib/tenants';
+import { loadTenants } from '$lib/server/tenants';
 
-const configs = new Map<string, ReturnType<typeof normalizeConfig>>();
+export const init = async () => {
+  for (const tenant of await loadTenants()) {
+    tenantConfigs.set(tenant.host, normalizeConfig(tenant.i18n));
+  }
+};
 
 export const handle = createI18nHandle({
-  resolveConfig: async (event) => {
-    const tenant = event.url.host;
-    let resolved = configs.get(tenant);
-    if (!resolved) {
-      resolved = normalizeConfig(await loadTenantConfig(tenant));
-      configs.set(tenant, resolved);
-    }
-    return resolved;
-  }
+  resolveConfig: (event) => tenantConfigs.get(event.url.host) ?? FALLBACK_CONFIG
 });
 ```
 
 ```ts
-// hooks.ts — path mode only
+// src/hooks.ts — path mode only
 import { createI18nReroute } from '@plcharriere/svelte-i18n';
+import { tenantConfigs } from '$lib/tenants';
 
 export const reroute = createI18nReroute({
-  resolveConfig: ({ url }) => configs.get(url.host) ?? FALLBACK_CONFIG
+  resolveConfig: ({ url }) => tenantConfigs.get(url.host)
 });
 ```
 
-The handle wraps each request in an AsyncLocalStorage scope so concurrent requests can't see each other's config. The dictionary cache is keyed by the config object via `WeakMap` — drop a tenant from your `configs` map and its cache becomes GC-eligible. Reroute is synchronous; cache normalized configs by host and look them up directly.
+- **Handle:** wraps each request in an AsyncLocalStorage scope, so concurrent requests can't see each other's config. The resolver may be async.
+- **Reroute:** runs *before* the handle, so it needs its own lookup. It's only called on the server. In the browser the library uses the config the current page shipped. Returning `undefined` falls back to the `createI18n()` singleton. On SvelteKit ≥ 2.18 the resolver may also return a promise (async `reroute`), e.g. to load a tenant on first sight.
+- **Browser:** tenant pages ship their config (minus the loaders) as `clientConfig` in `locals.i18n`, so client-side `t()`, `setLocale()` and `getLocales()` resolve against the tenant.
+- **Caches:** the dictionary cache is keyed by the config object via `WeakMap`, so dropping a tenant from your registry makes its dictionaries GC-eligible. Compiled ICU formatters live in a shared bounded LRU cache (5,000 entries).
 
-For non-handle SSR work (background jobs, scheduled renders), `runWithConfig` enters a scope manually:
+For non-handle SSR work (background jobs, scheduled renders), `runWithConfig` enters a scope manually. It doesn't load dictionaries, so load the locale's chain first:
 
 ```ts
+import { loadChain, t } from '@plcharriere/svelte-i18n';
 import { runWithConfig } from '@plcharriere/svelte-i18n/server';
 
-runWithConfig(tenantConfig, () => {
-  // t(), getSeoLinks(), getCurrentLocale() all see tenantConfig in here
-});
+await loadChain('fr', tenantConfig);
+const subject = runWithConfig(tenantConfig, () => t('email.subject'), 'fr');
+// t(), getSeoLinks(), getCurrentLocale() all see tenantConfig (and 'fr') in there.
+// The locale argument defaults to the config's defaultLocale.
 ```
 
-Don't call `createI18n()` in multi-tenant mode — it writes a process-wide singleton, which is meaningless when serving multiple sites. Build per-tenant configs with `normalizeConfig()` and hand them to the resolver.
+`createI18n()` writes the process-wide fallback config. A server that only serves tenants can skip it, as long as every resolver returns a tenant config. Use the untyped `t` export there, since the typed bundle comes from `createI18n()`.
 
 ## Gotcha: reactivity
 

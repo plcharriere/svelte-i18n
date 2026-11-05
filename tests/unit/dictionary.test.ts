@@ -185,3 +185,29 @@ describe('per-config dict cache isolation', () => {
 		expect(resolveMessage('msg', 'en', configB)?.message).toBe('B');
 	});
 });
+
+describe('resolveMessage diagnostics', () => {
+	it('does not report a parent inheritance as fallback-to-default (en-GB -> en)', () => {
+		const strict = normalizeConfig({
+			mode: 'path',
+			strict: true,
+			defaultLocale: 'en',
+			locales: { en: {}, 'en-GB': { parent: 'en' }, fr: {} }
+		});
+		setCurrentConfig(strict);
+		primeDictionary('en', { a: 'A' });
+		primeDictionary('en-GB', {});
+		primeDictionary('fr', {});
+		expect(resolveMessage('a', 'en-GB', strict)?.message).toBe('A');
+		// A real cross-language fallback still reports.
+		expect(() => resolveMessage('a', 'fr', strict)).toThrow(/fallback-to-default/);
+	});
+
+	it('keeps throwing in strict mode on every lookup, not just the first', () => {
+		const strict = normalizeConfig({ mode: 'path', strict: true, defaultLocale: 'en', locales: { en: {} } });
+		setCurrentConfig(strict);
+		primeDictionary('en', {});
+		expect(() => resolveMessage('nope', 'en', strict)).toThrow(/missing-key/);
+		expect(() => resolveMessage('nope', 'en', strict)).toThrow(/missing-key/);
+	});
+});

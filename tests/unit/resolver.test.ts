@@ -4,6 +4,7 @@ import { normalizeConfig } from '../../src/lib/config.ts';
 import {
 	resolveActiveLocale,
 	resolveCookieLocale,
+	domainForLocale,
 	resolveDomainLocale,
 	resolvePathLocale
 } from '../../src/lib/resolver.ts';
@@ -158,5 +159,56 @@ describe('resolveActiveLocale', () => {
 			lenientDomain
 		);
 		expect(res).toEqual({ code: 'en' });
+	});
+});
+
+describe('domain ownership with inherited domains', () => {
+	// `en-GB` is declared first and inherits `en`'s domains (metadata inheritance).
+	const cfg = normalizeConfig({
+		mode: 'domain',
+		defaultLocale: 'en',
+		locales: {
+			'en-GB': { parent: 'en' },
+			en: { domains: ['Example.com'] },
+			'fr-CA': { parent: 'fr', domains: ['example.ca'] },
+			fr: { domains: ['example.fr'] }
+		}
+	});
+
+	it('maps a host to the locale that owns it, whatever the declaration order', () => {
+		expect(resolveDomainLocale(new URL('https://example.com/'), cfg)).toBe('en');
+		expect(resolveDomainLocale(new URL('https://example.ca/'), cfg)).toBe('fr-CA');
+		expect(resolveDomainLocale(new URL('https://example.fr/'), cfg)).toBe('fr');
+	});
+
+	it('matches hosts case-insensitively', () => {
+		expect(resolveDomainLocale(new URL('https://EXAMPLE.com/'), cfg)).toBe('en');
+	});
+
+	it('domainForLocale returns only domains that resolve back to the locale', () => {
+		expect(domainForLocale('en', cfg)).toBe('Example.com');
+		expect(domainForLocale('en-GB', cfg)).toBeUndefined();
+		expect(domainForLocale('fr-CA', cfg)).toBe('example.ca');
+	});
+});
+
+describe('Object.prototype keys are not locales', () => {
+	const cookieCfg = normalizeConfig({ mode: 'cookie', defaultLocale: 'en', locales: { en: {}, fr: {} } });
+	const evt = (url: string, cookie?: string) =>
+		({
+			url: new URL(url),
+			cookies: { get: () => cookie }
+		}) as unknown as RequestEvent;
+
+	it('ignores ?lang= and cookie values like constructor / __proto__', () => {
+		for (const bad of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+			expect(resolveCookieLocale(evt(`http://x/?lang=${bad}`), cookieCfg)).toEqual({ code: 'en' });
+			expect(resolveCookieLocale(evt('http://x/', bad), cookieCfg)).toEqual({ code: 'en' });
+		}
+	});
+
+	it('does not treat /constructor/ as a locale prefix', () => {
+		expect(resolvePathLocale(new URL('http://x/constructor/about'), pathConfig)).toBe('en');
+		expect(resolvePathLocale(new URL('http://x/__proto__/about'), pathConfig)).toBe('en');
 	});
 });

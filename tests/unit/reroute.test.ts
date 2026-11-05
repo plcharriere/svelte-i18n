@@ -1,5 +1,5 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import { createI18nReroute, getRequestLocale } from '../../src/lib/reroute.ts';
 
@@ -102,5 +102,52 @@ describe('getRequestLocale', () => {
 		);
 		const event = { locals: {} } as unknown as RequestEvent;
 		expect(getRequestLocale(event)).toBe('en');
+	});
+});
+
+describe('createI18nReroute — resolveConfig', () => {
+	const tenant = normalizeConfig({
+		mode: 'path',
+		defaultLocale: 'en',
+		locales: { en: {}, de: {} }
+	});
+	const run = (fn: ReturnType<typeof createI18nReroute>, url: string) =>
+		fn({ url: new URL(url) } as Parameters<typeof fn>[0]);
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('uses the resolved config on the server', () => {
+		setCurrentConfig(normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {} } }));
+		const fn = createI18nReroute({ resolveConfig: () => tenant });
+		expect(run(fn, 'http://t.example/de/about')).toBe('/about');
+	});
+
+	it('falls back to the singleton when the resolver returns undefined', () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, it: {} } })
+		);
+		const fn = createI18nReroute({ resolveConfig: () => undefined });
+		expect(run(fn, 'http://x/it/about')).toBe('/about');
+		expect(run(fn, 'http://x/de/about')).toBeUndefined();
+	});
+
+	it('supports an async resolver (SvelteKit >= 2.18)', async () => {
+		const fn = createI18nReroute({ resolveConfig: async () => tenant });
+		const result = run(fn, 'http://t.example/de/x');
+		expect(result).toBeInstanceOf(Promise);
+		expect(await result).toBe('/x');
+	});
+
+	it('does not call the resolver in the browser', () => {
+		vi.stubGlobal('window', {});
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {} } })
+		);
+		const resolveConfig = vi.fn(() => tenant);
+		const fn = createI18nReroute({ resolveConfig });
+		expect(run(fn, 'http://x/fr/about')).toBe('/about');
+		expect(resolveConfig).not.toHaveBeenCalled();
 	});
 });

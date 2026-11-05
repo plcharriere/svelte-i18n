@@ -16,3 +16,8 @@ export function setServerLocaleAccessor(fn: Accessor): void {
 export function getActiveLocale(): LocaleCode | undefined {
 	return clientAccessor?.() ?? serverAccessor?.();
 }
+
+/** Client-side, before `<I18n />` has adopted the page's locale (and primed its dictionaries). */
+export function isClientLocalePending(): boolean {
+	return clientAccessor !== null && clientAccessor() === undefined;
+}

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeConfig } from '../../src/lib/config.ts';
-import { extractPathLocale } from '../../src/lib/path-locale.ts';
+import {
+	extractPathLocale,
+	localizeHref,
+	localizePath
+} from '../../src/lib/path-locale.ts';
 
 const config = normalizeConfig({
 	mode: 'path',
@@ -127,5 +131,46 @@ describe('extractPathLocale', () => {
 			code: 'fr',
 			rest: '/about'
 		});
+	});
+});
+
+describe('extractPathLocale — any configured code shape', () => {
+	const odd = normalizeConfig({
+		mode: 'path',
+		defaultLocale: 'en',
+		locales: { en: {}, en_US: {}, 'de-CH-1996': {}, pseudo: {} }
+	});
+
+	it('matches codes that are not BCP 47-shaped', () => {
+		expect(extractPathLocale('/en_US/about', odd)).toEqual({ code: 'en_US', rest: '/about' });
+		expect(extractPathLocale('/de-ch-1996', odd)).toEqual({ code: 'de-CH-1996', rest: '/' });
+		expect(extractPathLocale('/pseudo/x/', odd)).toEqual({ code: 'pseudo', rest: '/x/' });
+	});
+
+	it('still ignores segments that only start with a code', () => {
+		expect(extractPathLocale('/english/about', odd)).toEqual({
+			code: undefined,
+			rest: '/english/about'
+		});
+	});
+});
+
+describe('localizePath / localizeHref', () => {
+	it('prefixes non-default locales and leaves the default unprefixed', () => {
+		expect(localizePath('/about', 'fr', config)).toBe('/fr/about');
+		expect(localizePath('/about', 'en', config)).toBe('/about');
+		expect(localizePath('/', 'en', config)).toBe('/');
+	});
+
+	it('builds a locale root without a trailing slash unless asked', () => {
+		expect(localizePath('/', 'fr', config)).toBe('/fr');
+		expect(localizePath('/', 'fr', config, true)).toBe('/fr/');
+		expect(localizePath('/about/', 'fr', config)).toBe('/fr/about/');
+	});
+
+	it('keeps query and hash in place', () => {
+		expect(localizeHref('/?q=1#top', 'fr', config)).toBe('/fr?q=1#top');
+		expect(localizeHref('/cart#x', 'fr', config)).toBe('/fr/cart#x');
+		expect(localizeHref('/cart?a=/b', 'en', config)).toBe('/cart?a=/b');
 	});
 });

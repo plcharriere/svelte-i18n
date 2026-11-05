@@ -1,13 +1,18 @@
-import { extractPathLocale } from './path-locale.ts';
+import { extractPathLocale, localizePath } from './path-locale.ts';
 import { getCurrentConfig } from './config.ts';
 import { getActiveLocale } from './active-locale.ts';
-import type { SeoLinks } from './types.ts';
+import { domainForLocale } from './resolver.ts';
+import type { ResolvedI18nConfig, SeoLinks } from './types.ts';
 
 export function getSeoLinks(options?: {
 	url?: URL | string;
 	locale?: string;
 }): SeoLinks | undefined {
 	const config = getCurrentConfig();
+	// Read the URL even when SEO is off: in a `load`, that's what makes SvelteKit re-run it on
+	// client navigation — and the root layout load is what delivers each route's pruned
+	// dictionaries. Without this, `seo: false` would leave the browser with the first route's keys.
+	if (options?.url instanceof URL) void options.url.pathname;
 	if (!config.seo) return undefined;
 	const url = new URL(
 		typeof options?.url === 'string'
@@ -21,26 +26,29 @@ export function getSeoLinks(options?: {
 		options?.locale ?? getActiveLocale() ?? config.defaultLocale;
 
 	const canonicalPath = stripLocaleFromPath(url.pathname, config);
+	// A locale root the server served with a trailing slash (`/fr/`, under `trailingSlash:
+	// 'always'`) keeps it, so canonical/alternates match the URL that actually renders.
+	const trailingSlash = url.pathname.length > 1 && url.pathname.endsWith('/');
 
-	const alternates = config.codes.map((code) => ({
-		hreflang: code,
-		href: buildLocaleHref(url, canonicalPath, code, config)
-	}));
+	const href = (code: string) =>
+		buildLocaleHref(url, canonicalPath, code, config, trailingSlash);
 
-	const canonical = buildLocaleHref(url, canonicalPath, activeLocale, config);
-	const xDefault = buildLocaleHref(
-		url,
-		canonicalPath,
-		config.defaultLocale,
-		config
-	);
+	const alternates: SeoLinks['alternates'] = [];
+	for (const code of config.codes) {
+		const h = href(code);
+		if (h) alternates.push({ hreflang: code, href: h });
+	}
 
-	return { canonical, alternates, xDefault };
+	return {
+		canonical: href(activeLocale) ?? url.toString(),
+		alternates,
+		xDefault: href(config.defaultLocale)
+	};
 }
 
 function stripLocaleFromPath(
 	pathname: string,
-	config: ReturnType<typeof getCurrentConfig>
+	config: ResolvedI18nConfig
 ): string {
 	if (config.mode !== 'path') return pathname || '/';
 	const { rest } = extractPathLocale(pathname, config);
@@ -51,34 +59,27 @@ function buildLocaleHref(
 	url: URL,
 	canonicalPath: string,
 	code: string,
-	config: ReturnType<typeof getCurrentConfig>
-): string {
-	const isDefault = code === config.defaultLocale;
+	config: ResolvedI18nConfig,
+	trailingSlash: boolean
+): string | undefined {
 	if (config.mode === 'path') {
-		const prefix = isDefault ? '' : `/${code}`;
-		const pathPart = canonicalPath === '/' ? '' : canonicalPath;
 		const target = new URL(url);
-		target.pathname = prefix + (pathPart || '/');
-		if (target.pathname === '') target.pathname = '/';
+		target.pathname = localizePath(canonicalPath, code, config, trailingSlash);
 		target.search = '';
 		return target.toString();
 	}
 	if (config.mode === 'cookie') {
+		// Like the other modes, drop unrelated query params (`?utm_source=…`); keep only `lang`.
 		const target = new URL(url);
 		target.pathname = canonicalPath;
-		const params = new URLSearchParams(target.search);
-		if (isDefault) {
-			params.delete('lang');
-		} else {
-			params.set('lang', code);
-		}
-		const qs = params.toString();
-		target.search = qs ? `?${qs}` : '';
+		target.search =
+			code === config.defaultLocale ? '' : `?lang=${encodeURIComponent(code)}`;
 		return target.toString();
 	}
-	const def = config.locales[code];
-	const host = def?.domains?.[0];
-	if (!host) return url.toString();
+	// Domain mode: a locale with no domain of its own (none configured, or only ones inherited
+	// from a parent that owns them) has no URL, so it gets no alternate.
+	const host = domainForLocale(code, config);
+	if (!host) return undefined;
 	const target = new URL(url);
 	target.host = host;
 	target.pathname = canonicalPath;

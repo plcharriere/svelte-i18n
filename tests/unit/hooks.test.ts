@@ -6,6 +6,7 @@ import {
 	primeDictionary
 } from '../../src/lib/dictionary.ts';
 import { createI18nHandle } from '../../src/lib/hooks.ts';
+import { getServerLocale } from '../../src/lib/ssr-store.ts';
 
 function makeCookies(initial: Record<string, string> = {}): Cookies {
 	const store = new Map(Object.entries(initial));
@@ -107,6 +108,18 @@ describe('createI18nHandle — path mode', () => {
 		primeStandardDicts();
 	}
 
+	it('308-redirects non-GET requests so form actions keep their method and body', async () => {
+		setPathConfig();
+		const event = makeEvent('http://x/en/login?/signin');
+		(event as unknown as { request: Request }).request = new Request('http://x/en/login?/signin', {
+			method: 'POST'
+		});
+		const { response, resolveCalled } = await callHandle(event);
+		expect(resolveCalled).toBe(false);
+		expect(response.status).toBe(308);
+		expect(response.headers.get('location')).toBe('http://x/login?/signin');
+	});
+
 	it('301-redirects /en/about → /about by default', async () => {
 		setPathConfig();
 		const event = makeEvent('http://x/en/about');
@@ -182,6 +195,60 @@ describe('createI18nHandle — path mode', () => {
 		expect(transformedHtml).not.toContain('/fr/fr/already');
 		expect(transformedHtml).toContain('href="//cdn.example.com/x"');
 		expect(transformedHtml).toContain('href="https://other.com/y"');
+	});
+
+	it('only rewrites <a> tags — not <link>, <area>, <base>', async () => {
+		setPathConfig();
+		const event = makeEvent('http://x/fr/about');
+		const html = `<link rel="icon" href="/favicon.svg">
+<link rel="manifest" href="/site.webmanifest">
+<area href="/map" shape="rect">
+<abbr title="x" href="/nope">x</abbr>
+<a class="nav" href="/cart">x</a>`;
+		const { transformedHtml } = await callHandle(event, html);
+		expect(transformedHtml).toContain('<link rel="icon" href="/favicon.svg">');
+		expect(transformedHtml).toContain('<link rel="manifest" href="/site.webmanifest">');
+		expect(transformedHtml).toContain('<area href="/map"');
+		expect(transformedHtml).toContain('href="/nope"');
+		expect(transformedHtml).toContain(
+			'<a class="nav" href="/fr/cart" data-i18n-href="/cart">'
+		);
+	});
+
+	it('localizes the home link as /fr, keeps query + hash, and handles > in attributes', async () => {
+		setPathConfig();
+		const event = makeEvent('http://x/fr/about');
+		const html = `<a href="/">home</a>
+<a href="/?q=1#top">q</a>
+<a title="a > b" href="/cart">c</a>
+<a href='/single'>s</a>
+<a href="/fr?x=1">explicit</a>`;
+		const { transformedHtml } = await callHandle(event, html);
+		expect(transformedHtml).toContain('<a href="/fr" data-i18n-href="/">');
+		expect(transformedHtml).toContain('<a href="/fr?q=1#top" data-i18n-href="/?q=1#top">');
+		expect(transformedHtml).toContain('<a title="a > b" href="/fr/cart" data-i18n-href="/cart">');
+		expect(transformedHtml).toContain("<a href='/fr/single' data-i18n-href='/single'>");
+		expect(transformedHtml).toContain('<a href="/fr?x=1">explicit</a>');
+	});
+
+	it('localizes <form action> and skips download / rel=external anchors', async () => {
+		setPathConfig();
+		const event = makeEvent('http://x/fr/about');
+		const html = `<form method="POST" action="/login?/signin"></form>
+<form action="?/relative"></form>
+<a href="/brochure.pdf" download>pdf</a>
+<a href="/files/x.zip" download="x.zip">zip</a>
+<a href="/admin" rel="external noopener">admin</a>
+<a href="/docs" title="download docs">docs</a>`;
+		const { transformedHtml } = await callHandle(event, html);
+		expect(transformedHtml).toContain(
+			'<form method="POST" action="/fr/login?/signin" data-i18n-action="/login?/signin">'
+		);
+		expect(transformedHtml).toContain('<form action="?/relative">');
+		expect(transformedHtml).toContain('<a href="/brochure.pdf" download>');
+		expect(transformedHtml).toContain('<a href="/files/x.zip" download="x.zip">');
+		expect(transformedHtml).toContain('<a href="/admin" rel="external noopener">');
+		expect(transformedHtml).toContain('href="/fr/docs" data-i18n-href="/docs"');
 	});
 
 	it('does not rewrite anchors when the active locale is the default', async () => {
@@ -463,6 +530,7 @@ describe('createI18nHandle — resolveConfig (per-request)', () => {
 
 		// Prime fr dict in the tenant's cache (must be done in the tenant scope).
 		const { runWithConfig } = await import('../../src/lib/hooks.ts');
+		expect(runWithConfig(tenant, () => getServerLocale(), 'de')).toBe('de');
 		runWithConfig(tenant, () => {
 			primeDictionary('en', { hello: 'Hello-tenant' });
 			primeDictionary('fr', { hello: 'Bonjour-tenant' });
@@ -508,5 +576,67 @@ describe('createI18nHandle — resolveConfig (per-request)', () => {
 				new Response('ok', { status: 200 })) as Parameters<typeof handleFn>[0]['resolve']
 		});
 		expect((event.locals as { i18n: { locale: string } }).i18n.locale).toBe('en');
+	});
+});
+
+describe('createI18nHandle — redirects keep the active locale (path mode)', () => {
+	function setup() {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {} } })
+		);
+		primeDictionary('en', {});
+		primeDictionary('fr', {});
+	}
+	async function run(url: string, response: Response, init: { data?: boolean; action?: boolean } = {}) {
+		const event = makeEvent(url);
+		(event as unknown as { isDataRequest: boolean }).isDataRequest = !!init.data;
+		if (init.action) {
+			(event as unknown as { request: Request }).request = new Request(url, {
+				method: 'POST',
+				headers: { 'x-sveltekit-action': 'true' }
+			});
+		}
+		const handle = createI18nHandle();
+		return handle({ event, resolve: (async () => response) as never });
+	}
+	const json = (body: unknown) => {
+		const text = JSON.stringify(body);
+		return new Response(text, {
+			headers: { 'content-type': 'application/json', 'content-length': String(text.length) }
+		});
+	};
+
+	it('localizes a root-relative or same-origin Location', async () => {
+		setup();
+		const a = await run('http://x/fr/account', new Response(null, { status: 303, headers: { location: '/login?next=1' } }));
+		expect(a.status).toBe(303);
+		expect(a.headers.get('location')).toBe('/fr/login?next=1');
+		const b = await run('http://x/fr/account', new Response(null, { status: 302, headers: { location: 'http://x/' } }));
+		expect(b.headers.get('location')).toBe('http://x/fr');
+	});
+
+	it('leaves external, explicit-locale and default-locale redirects alone', async () => {
+		setup();
+		const ext = await run('http://x/fr/a', new Response(null, { status: 303, headers: { location: 'https://auth.example/login' } }));
+		expect(ext.headers.get('location')).toBe('https://auth.example/login');
+		const explicit = await run('http://x/fr/a', new Response(null, { status: 303, headers: { location: '/en/x' } }));
+		expect(explicit.headers.get('location')).toBe('/en/x');
+		const fromDefault = await run('http://x/a', new Response(null, { status: 303, headers: { location: '/login' } }));
+		expect(fromDefault.headers.get('location')).toBe('/login');
+	});
+
+	it('localizes the JSON redirect of a __data.json request and an enhanced action', async () => {
+		setup();
+		const data = await run('http://x/fr/account', json({ type: 'redirect', location: '/login' }), { data: true });
+		expect(await data.json()).toEqual({ type: 'redirect', location: '/fr/login' });
+		const action = await run('http://x/fr/account', json({ type: 'redirect', status: 303, location: '/done' }), { action: true });
+		expect(await action.json()).toEqual({ type: 'redirect', status: 303, location: '/fr/done' });
+	});
+
+	it('passes ordinary data payloads through untouched', async () => {
+		setup();
+		const payload = json({ type: 'data', nodes: [] });
+		const res = await run('http://x/fr/account', payload, { data: true });
+		expect(res).toBe(payload);
 	});
 });

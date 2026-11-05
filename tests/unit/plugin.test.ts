@@ -47,6 +47,113 @@ afterEach(() => {
 });
 
 describe('svelteI18n plugin — manifest extraction', () => {
+	it('scans t aliases, static template literals, side-effect and root-absolute imports', () => {
+		file('src/lib/keys.ts', "export const k = () => t('side.effect');");
+		file('src/lib/abs.ts', "export const k = () => t('root.absolute');");
+		file('src/lib/A.svelte', "<script>t('a.comp');</script>");
+		file(
+			'src/routes/+page.svelte',
+			[
+				'<script>',
+				"import { t as tr, setLocale } from '../i18n';",
+				"import '$lib/keys';",
+				"import A from '$lib/A.svelte';",
+				"import { k } from '/src/lib/abs.ts';",
+				"tr('aliased.key'); t(`static.template`); t(`dyn.${x}`);",
+				'</script>'
+			].join('\n')
+		);
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect(getManifest(plugin).routes['/']).toEqual([
+			'a.comp',
+			'aliased.key',
+			'root.absolute',
+			'side.effect',
+			'static.template'
+		]);
+	});
+
+	it('includes keys from +error.svelte boundaries at and above the route', () => {
+		file('src/routes/+error.svelte', "<script>t('errors.root');</script>");
+		file('src/routes/shop/+error.svelte', "<script>t('errors.shop');</script>");
+		file('src/routes/shop/cart/+page.svelte', "<script>t('cart.title');</script>");
+		file('src/routes/about/+page.svelte', "<script>t('about.title');</script>");
+		const plugin = svelteI18n();
+		setup(plugin);
+		const m = getManifest(plugin);
+		expect(m.routes['/shop/cart']).toEqual(['cart.title', 'errors.root', 'errors.shop']);
+		expect(m.routes['/about']).toEqual(['about.title', 'errors.root']);
+	});
+
+	it('includes keys from universal load files, not server-only ones', () => {
+		file('src/routes/+layout.ts', "export const load = () => ({ t: t('layout.load') });");
+		file('src/routes/blog/+page.ts', "export const load = () => ({ title: t('blog.load') });");
+		file('src/routes/blog/+page.server.ts', "export const load = () => ({ x: t('blog.server') });");
+		file('src/routes/blog/+page.svelte', "<script>t('blog.page');</script>");
+		const plugin = svelteI18n();
+		setup(plugin);
+		const m = getManifest(plugin);
+		expect(m.routes['/blog']).toEqual(['blog.load', 'blog.page', 'layout.load']);
+	});
+
+	it('handles @ layout-reset page and layout file names', () => {
+		file('src/routes/(app)/+layout@.svelte', "<script>t('app.layout');</script>");
+		file('src/routes/(app)/settings/+page@(app).svelte', "<script>t('settings.title');</script>");
+		const plugin = svelteI18n();
+		setup(plugin);
+		const m = getManifest(plugin);
+		expect(m.routes['/(app)/settings']).toEqual(['app.layout', 'settings.title']);
+	});
+
+	it('resolves .js specifiers that name .ts sources', () => {
+		file('src/lib/format.ts', "export const f = () => t('lib.format');");
+		file('src/lib/state.svelte.ts', "export const s = () => t('lib.state');");
+		file(
+			'src/routes/+page.svelte',
+			"<script>import { f } from '$lib/format.js'; import { s } from '$lib/state.svelte.js';</script>"
+		);
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect(getManifest(plugin).routes['/']).toEqual(['lib.format', 'lib.state']);
+	});
+
+	it('follows export-from barrels and dynamic imports', () => {
+		file('src/lib/components/Card.svelte', "<script>t('card.title');</script>");
+		file('src/lib/components/Modal.svelte', "<script>t('modal.title');</script>");
+		file('src/lib/components/Lazy.svelte', "<script>t('lazy.title');</script>");
+		file(
+			'src/lib/components/index.ts',
+			"export { default as Card } from './Card.svelte';\nexport * from './more';"
+		);
+		file('src/lib/components/more.ts', "export { default as Modal } from './Modal.svelte';");
+		file(
+			'src/routes/+page.svelte',
+			"<script>import { Card } from '$lib/components'; const L = import('$lib/components/Lazy.svelte');</script>"
+		);
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect(getManifest(plugin).routes['/']).toEqual(['card.title', 'lazy.title', 'modal.title']);
+	});
+
+	it("picks up string aliases from Vite's resolved config (kit.alias)", () => {
+		file('src/ui/Button.svelte', "<script>t('ui.button');</script>");
+		file('src/routes/+page.svelte', "<script>import B from '$ui/Button.svelte';</script>");
+		const plugin = svelteI18n();
+		(plugin.configResolved as (cfg: unknown) => void)({
+			root,
+			resolve: {
+				alias: [
+					{ find: '$ui', replacement: join(root, 'src/ui') },
+					{ find: /^\$x/, replacement: '/ignored' },
+					{ find: '$app', replacement: join(root, 'node_modules/@sveltejs/kit/src/runtime/app') }
+				]
+			}
+		});
+		(plugin.buildStart as () => void)();
+		expect(getManifest(plugin).routes['/']).toEqual(['ui.button']);
+	});
+
 	it('extracts t() keys from a single page', () => {
 		file('src/routes/+page.svelte', "<script>t('home.title'); t('home.body');</script>");
 		const plugin = svelteI18n();
@@ -364,5 +471,12 @@ describe('svelteI18n plugin — handleHotUpdate', () => {
 		}) => unknown;
 		const result = fn({ file: join(root, 'src/routes/+page.svelte') });
 		expect(result).toBeUndefined();
+	});
+
+	it('does not treat a sibling directory sharing the prefix as locale files', () => {
+		const plugin = svelteI18n();
+		setup(plugin);
+		const fn = plugin.handleHotUpdate as (ctx: { file: string }) => unknown;
+		expect(fn({ file: join(root, 'src/locales-admin/en.ts') })).toBeUndefined();
 	});
 });

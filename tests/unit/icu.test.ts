@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearIcuCache, formatMessage } from '../../src/lib/icu.ts';
+import { clearIcuCache, formatMessage, icuCacheSizes } from '../../src/lib/icu.ts';
 
 beforeEach(() => {
 	clearIcuCache();
@@ -120,6 +120,21 @@ describe('formatMessage', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect(formatMessage('en', 'Hello {name}', undefined, ctx('g'))).toBe(
 			'Hello '
+		);
+	});
+});
+
+describe('formatter cache', () => {
+	it('stays bounded however many distinct messages are formatted', () => {
+		for (let i = 0; i < 6000; i++) {
+			formatMessage('en', `Message ${i} for {name}`, { name: 'x' }, ctx('k'));
+		}
+		const sizes = icuCacheSizes();
+		expect(sizes.formatters).toBeLessThanOrEqual(5000);
+		expect(sizes.argInfo).toBeLessThanOrEqual(5000);
+		// Still formats correctly after evictions.
+		expect(formatMessage('en', 'Message 0 for {name}', { name: 'y' }, ctx('k'))).toBe(
+			'Message 0 for y'
 		);
 	});
 });

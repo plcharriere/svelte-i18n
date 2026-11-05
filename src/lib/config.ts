@@ -1,3 +1,4 @@
+import { bumpConfigVersion, trackConfigVersion } from './config-version.svelte.ts';
 import { getServerConfig } from './ssr-store.ts';
 import type {
 	ClientI18nConfig,
@@ -82,6 +83,32 @@ export function normalizeConfig<L extends LocalesMap>(
 	};
 }
 
+/** Whether `code` is a configured locale. Own properties only: request input such as
+ *  `?lang=constructor` or `/__proto__/` must not match `Object.prototype`. */
+export function hasLocale(
+	config: ResolvedI18nConfig,
+	code: unknown
+): code is LocaleCode {
+	return typeof code === 'string' && Object.hasOwn(config.locales, code);
+}
+
+/** Whether `ancestor` is `code` itself or one of its `parent`s (not the default-locale fallback
+ *  that `fallbackChain` appends). */
+export function isInParentChain(
+	code: LocaleCode,
+	ancestor: LocaleCode,
+	config: ResolvedI18nConfig
+): boolean {
+	const seen = new Set<LocaleCode>();
+	let current: LocaleCode | undefined = code;
+	while (current && !seen.has(current)) {
+		if (current === ancestor) return true;
+		seen.add(current);
+		current = hasLocale(config, current) ? config.locales[current].parent : undefined;
+	}
+	return false;
+}
+
 export function fallbackChain(
 	code: LocaleCode,
 	config: ResolvedI18nConfig
@@ -92,7 +119,7 @@ export function fallbackChain(
 	while (current && !seen.has(current)) {
 		seen.add(current);
 		chain.push(current);
-		current = config.locales[current]?.parent;
+		current = hasLocale(config, current) ? config.locales[current].parent : undefined;
 	}
 	if (!seen.has(config.defaultLocale)) {
 		chain.push(config.defaultLocale);
@@ -116,17 +143,21 @@ export function setCurrentConfig(config: ResolvedI18nConfig): void {
  *  only — the server resolves per request via AsyncLocalStorage. */
 export function setClientTenantConfig(config: ClientI18nConfig | undefined): void {
 	if (!config) {
+		if (!clientTenant) return;
 		clientTenant = undefined;
 		clientTenantKey = undefined;
+		bumpConfigVersion();
 		return;
 	}
 	const key = JSON.stringify(config);
 	if (key === clientTenantKey) return;
 	clientTenantKey = key;
 	clientTenant = { ...config, loaders: {} };
+	bumpConfigVersion();
 }
 
 export function getCurrentConfig(): ResolvedI18nConfig {
+	trackConfigVersion();
 	const scoped = getServerConfig();
 	if (scoped) return scoped;
 	if (clientTenant) return clientTenant;

@@ -144,26 +144,38 @@ export type SchemaFromLocales<L extends LocalesMap> = [
 	? undefined
 	: UnionToIntersection<SchemaLeaves<L>>;
 
+type Join<P extends string, K extends string | number> = P extends '' ? `${K}` : `${P}.${K}`;
+
+// Numeric keys (`{ errors: { 404: 'Not found' } }`) are keys too: `keyof` reports them as numbers.
+// A dictionary typed with an index signature (e.g. annotated as `Dictionary`) has no known leaves,
+// so any key under it is accepted instead of recursing forever (TS2589).
 export type Leaves<T, P extends string = ''> = T extends string
 	? P
 	: T extends readonly unknown[]
 		? never
 		: T extends Record<string, unknown>
-			? {
-					[K in keyof T & string]: Leaves<
-						T[K],
-						P extends '' ? K : `${P}.${K}`
-					>;
-				}[keyof T & string]
+			? string extends keyof T
+				? Join<P, string>
+				: {
+						[K in keyof T & (string | number)]: Leaves<T[K], Join<P, K>>;
+					}[keyof T & (string | number)]
 			: never;
 
-export type ValueAt<T, K extends string> = K extends `${infer Head}.${infer Rest}`
-	? Head extends keyof T
-		? ValueAt<T[Head], Rest>
-		: never
-	: K extends keyof T
-		? T[K]
+type KeyIn<T, K extends string> = K extends keyof T
+	? K
+	: K extends `${infer N extends number}`
+		? N extends keyof T
+			? N
+			: never
 		: never;
+
+export type ValueAt<T, K extends string> = K extends `${infer Head}.${infer Rest}`
+	? KeyIn<T, Head> extends never
+		? never
+		: ValueAt<T[KeyIn<T, Head>], Rest>
+	: KeyIn<T, K> extends never
+		? never
+		: T[KeyIn<T, K>];
 
 export type TypedKey<S> = [S] extends [undefined]
 	? string

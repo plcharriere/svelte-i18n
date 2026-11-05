@@ -63,10 +63,8 @@ describe('t() end-to-end', () => {
 		expect(t('nonexistent.key')).toBe('');
 	});
 
-	it('formats ICU plurals using the locale that owned the message', () => {
-		// pt-BR inherits `cart.items` from `pt`; the plural rules used must be
-		// pt-BR's rules (via the resolved locale), NOT en's. Prove that by
-		// returning a message whose rule is locale-sensitive.
+	it('formats ICU plurals for an inherited message without falling back to en', () => {
+		// pt-BR inherits `cart.items` from `pt`.
 		primeDictionary('en', {
 			cart: { items: '{count, plural, one {# item} other {# items}}' }
 		});
@@ -88,5 +86,28 @@ describe('t() end-to-end', () => {
 		primeDictionary('en', { a: 'default' });
 		currentLocale = undefined;
 		expect(t('a')).toBe('default');
+	});
+});
+
+describe('t() formatting locale', () => {
+	it('formats a message inherited from a parent with the active locale (en-GB dates)', () => {
+		primeDictionary('en', { when: '{d, date, medium}' });
+		primeDictionary('en-GB', {});
+		const d = new Date(Date.UTC(2026, 10, 5, 12));
+		currentLocale = 'en';
+		const en = t('when', { d });
+		currentLocale = 'en-GB';
+		const gb = t('when', { d });
+		expect(gb).toBe(new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium' }).format(d));
+		expect(gb).not.toBe(en);
+	});
+
+	it("keeps the message's own rules on a cross-language fallback to the default", () => {
+		// French plural rules put 0 in "one"; the English fallback text must use English rules.
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		primeDictionary('en', { items: '{count, plural, one {# item} other {# items}}' });
+		primeDictionary('fr', {});
+		currentLocale = 'fr';
+		expect(t('items', { count: 0 })).toBe('0 items');
 	});
 });

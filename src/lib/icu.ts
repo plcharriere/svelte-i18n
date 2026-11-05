@@ -1,7 +1,6 @@
 import IntlMessageFormat from 'intl-messageformat';
 import { warn } from './warnings.ts';
 
-type Cache = Map<string, IntlMessageFormat>;
 type ArgInfo = Map<string, ArgKind>;
 
 type ArgKind =
@@ -9,32 +8,49 @@ type ArgKind =
 	| { type: 'plural' | 'selectordinal' | 'number' }
 	| { type: 'select'; options: string[] };
 
-const formatterCache: Map<string, Cache> = new Map();
-const argInfoCache: Map<string, ArgInfo> = new Map();
+// Bounded LRU caches: a long-lived server rendering per-tenant or CMS-driven messages would
+// otherwise keep every message string it ever formatted. Map iteration order is insertion
+// order, so re-inserting on hit keeps the oldest entry first for eviction.
+const MAX_CACHE_ENTRIES = 5000;
+const formatterCache = new Map<string, IntlMessageFormat>();
+const argInfoCache = new Map<string, ArgInfo>();
+
+function cacheGet<V>(cache: Map<string, V>, key: string): V | undefined {
+	const value = cache.get(key);
+	if (value !== undefined) {
+		cache.delete(key);
+		cache.set(key, value);
+	}
+	return value;
+}
+
+function cacheSet<V>(cache: Map<string, V>, key: string, value: V): void {
+	cache.set(key, value);
+	if (cache.size > MAX_CACHE_ENTRIES) {
+		const oldest = cache.keys().next().value;
+		if (oldest !== undefined) cache.delete(oldest);
+	}
+}
 
 function getFormatter(locale: string, message: string): IntlMessageFormat {
-	let perLocale = formatterCache.get(locale);
-	if (!perLocale) {
-		perLocale = new Map();
-		formatterCache.set(locale, perLocale);
-	}
-	let formatter = perLocale.get(message);
+	const key = `${locale}\u0000${message}`;
+	let formatter = cacheGet(formatterCache, key);
 	if (!formatter) {
 		formatter = new IntlMessageFormat(message, locale, undefined, {
 			ignoreTag: true
 		});
-		perLocale.set(message, formatter);
+		cacheSet(formatterCache, key, formatter);
 	}
 	return formatter;
 }
 
 function collectArgInfo(message: string, formatter: IntlMessageFormat): ArgInfo {
-	const cached = argInfoCache.get(message);
+	const cached = cacheGet(argInfoCache, message);
 	if (cached) return cached;
 	const info: ArgInfo = new Map();
 	const ast = formatter.getAst();
 	if (Array.isArray(ast)) walkAst(ast as unknown[], info);
-	argInfoCache.set(message, info);
+	cacheSet(argInfoCache, message, info);
 	return info;
 }
 
@@ -119,6 +135,11 @@ export function formatMessage(
 		);
 		return '';
 	}
+}
+
+/** @internal exported for tests */
+export function icuCacheSizes(): { formatters: number; argInfo: number } {
+	return { formatters: formatterCache.size, argInfo: argInfoCache.size };
 }
 
 export function clearIcuCache(): void {

@@ -1,4 +1,4 @@
-import { fallbackChain, peekCurrentConfig } from './config.ts';
+import { fallbackChain, isInParentChain, peekCurrentConfig } from './config.ts';
 import type {
 	Dictionary,
 	LocaleCode,
@@ -33,8 +33,11 @@ function getCache(config: ResolvedI18nConfig): DictCache {
 	return c;
 }
 
-export function primeDictionary(code: LocaleCode, dict: Dictionary): void {
-	const config = peekCurrentConfig();
+export function primeDictionary(
+	code: LocaleCode,
+	dict: Dictionary,
+	config: ResolvedI18nConfig | undefined = peekCurrentConfig()
+): void {
 	if (!config) return;
 	const c = getCache(config);
 	if (c.cache.get(code) === dict) return;
@@ -42,8 +45,10 @@ export function primeDictionary(code: LocaleCode, dict: Dictionary): void {
 	c.flatCache.clear();
 }
 
-export function getCachedDictionary(code: LocaleCode): Dictionary | undefined {
-	const config = peekCurrentConfig();
+export function getCachedDictionary(
+	code: LocaleCode,
+	config: ResolvedI18nConfig | undefined = peekCurrentConfig()
+): Dictionary | undefined {
 	if (!config) return undefined;
 	return getCache(config).cache.get(code);
 }
@@ -57,7 +62,7 @@ export async function loadDictionary(
 	if (existing) return existing;
 	const inFlight = c.pending.get(code);
 	if (inFlight) return inFlight;
-	const loader = config.loaders[code];
+	const loader = Object.hasOwn(config.loaders, code) ? config.loaders[code] : undefined;
 	if (!loader) {
 		warn('missing-loader', `No locale loader registered for "${code}".`);
 		return undefined;
@@ -122,33 +127,40 @@ function getFlatView(
 	return flat;
 }
 
+/**
+ * Look `key` up along `locale`'s fallback chain. `quiet` skips the diagnostics, for lookups made
+ * before the client has its dictionaries (see `t()`).
+ */
 export function resolveMessage(
 	key: string,
 	locale: LocaleCode,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig,
+	quiet = false
 ): FlatEntry | undefined {
 	const c = getCache(config);
 	const entry = getFlatView(locale, config).get(key);
+	const warnKey = `${locale}::${key}`;
 	if (!entry) {
-		const warnKey = `${locale}::${key}`;
-		if (!c.warnedMissing.has(warnKey)) {
-			c.warnedMissing.add(warnKey);
+		if (!quiet && !c.warnedMissing.has(warnKey)) {
+			// Marked only once warn() returns: in strict mode it throws, and it must keep throwing.
 			warn('missing-key', `Translation key "${key}" not found in any locale.`);
+			c.warnedMissing.add(warnKey);
 		}
 		return undefined;
 	}
+	// Inheriting from a parent is not a fallback, even when the parent is the default locale
+	// (`en-GB` → `en`): only the default appended at the end of the chain counts.
 	if (
+		!quiet &&
 		entry.locale === config.defaultLocale &&
-		locale !== config.defaultLocale
+		!isInParentChain(locale, config.defaultLocale, config) &&
+		!c.warnedFallback.has(warnKey)
 	) {
-		const warnKey = `${locale}::${key}`;
-		if (!c.warnedFallback.has(warnKey)) {
-			c.warnedFallback.add(warnKey);
-			warn(
-				'fallback-to-default',
-				`Key "${key}" missing from "${locale}"; used default "${config.defaultLocale}".`
-			);
-		}
+		warn(
+			'fallback-to-default',
+			`Key "${key}" missing from "${locale}"; used default "${config.defaultLocale}".`
+		);
+		c.warnedFallback.add(warnKey);
 	}
 	return entry;
 }

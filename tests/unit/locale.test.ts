@@ -11,7 +11,7 @@ vi.mock('$app/navigation', () => ({
 }));
 vi.mock('../../src/lib/client.svelte.ts', () => ({
 	setupI18n: () => {},
-	setActiveCode: () => {}
+	setActiveCode: vi.fn()
 }));
 
 import { setClientLocaleAccessor, setServerLocaleAccessor } from '../../src/lib/active-locale.ts';
@@ -81,6 +81,22 @@ describe('getCurrentLocale / getDefaultLocale / getLocales', () => {
 		);
 	});
 
+	it('is a no-op in domain mode for a variant whose domains are inherited from its parent', async () => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'domain',
+				defaultLocale: 'en',
+				locales: {
+					en: { domains: ['example.com'] },
+					'en-GB': { parent: 'en' }
+				}
+			})
+		);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		await setLocale('en-GB');
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining('no-domain-mapping'));
+	});
+
 	it('getCurrentLocale falls back to default when no accessor is set', () => {
 		expect(getCurrentLocale().code).toBe('en');
 	});
@@ -123,5 +139,36 @@ describe('getCurrentLocale / getDefaultLocale / getLocales', () => {
 
 	it('getLocales preserves declaration order via config.codes', () => {
 		expect(getLocales().map((l) => l.code)).toEqual(['en', 'fr', 'ar']);
+	});
+});
+
+describe('setLocale() — overlapping path-mode switches', () => {
+	it('a slower, earlier switch does not overwrite a later one', async () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {}, es: {} } })
+		);
+		const nav = await import('$app/navigation');
+		const client = await import('../../src/lib/client.svelte.ts');
+		const { isLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
+		const location = { pathname: '/', search: '', hash: '' };
+		vi.stubGlobal('window', { location });
+		let releaseFirst!: () => void;
+		vi.mocked(nav.goto)
+			.mockImplementationOnce(() => new Promise<void>((r) => (releaseFirst = r)))
+			.mockImplementationOnce(async (target) => {
+				location.pathname = String(target);
+			});
+		vi.mocked(client.setActiveCode).mockClear();
+
+		const first = setLocale('fr');
+		await setLocale('es');
+		expect(client.setActiveCode).toHaveBeenLastCalledWith('es');
+		expect(isLoadingLocale()).toBe(false);
+
+		releaseFirst();
+		await first;
+		expect(client.setActiveCode).toHaveBeenCalledTimes(1);
+		expect(isLoadingLocale()).toBe(false);
+		vi.unstubAllGlobals();
 	});
 });

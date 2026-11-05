@@ -91,10 +91,29 @@ describe('getSeoLinks', () => {
 		);
 		const seo = getSeoLinks({ url: 'https://example.com/', locale: 'en' })!;
 		expect(seo.canonical).toBe('https://example.com/');
+		// `/fr`, not `/fr/`: under SvelteKit's default `trailingSlash: 'never'` the latter 308s.
 		expect(seo.alternates).toContainEqual({
 			hreflang: 'fr',
-			href: 'https://example.com/fr/'
+			href: 'https://example.com/fr'
 		});
+	});
+
+	it('path mode keeps the trailing slash of a locale root served with one', () => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'path',
+				seo: true,
+				defaultLocale: 'en',
+				locales: { en: {}, fr: {}, es: {} }
+			})
+		);
+		const seo = getSeoLinks({ url: 'https://example.com/fr/', locale: 'fr' })!;
+		expect(seo.canonical).toBe('https://example.com/fr/');
+		expect(seo.alternates).toContainEqual({ hreflang: 'es', href: 'https://example.com/es/' });
+		expect(seo.xDefault).toBe('https://example.com/');
+		// Non-root paths keep whatever slash they have.
+		const about = getSeoLinks({ url: 'https://example.com/fr/about/', locale: 'fr' })!;
+		expect(about.xDefault).toBe('https://example.com/about/');
 	});
 
 	it('path mode strips the locale prefix from the canonical path', () => {
@@ -113,7 +132,7 @@ describe('getSeoLinks', () => {
 		expect(fromEn.xDefault).toBe('https://example.com/about');
 	});
 
-	it('domain mode: returns origin URL when locale has no configured domain', () => {
+	it('domain mode: omits locales that have no domain of their own', () => {
 		setCurrentConfig(
 			normalizeConfig({
 				mode: 'domain',
@@ -127,10 +146,29 @@ describe('getSeoLinks', () => {
 			})
 		);
 		const seo = getSeoLinks({ url: 'https://example.com/about', locale: 'en' })!;
-		// `ar` has no domain — its alternate falls back to the request URL.
-		expect(
-			seo.alternates.find((a) => a.hreflang === 'ar')?.href
-		).toBe('https://example.com/about');
+		// `ar` has no URL; an alternate pointing at the request URL would claim the English page
+		// is the Arabic version.
+		expect(seo.alternates.map((a) => a.hreflang)).toEqual(['en', 'fr']);
+	});
+
+	it('domain mode: a variant inheriting its parent domains gets no alternate', () => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'domain',
+				seo: true,
+				defaultLocale: 'en',
+				locales: {
+					'en-GB': { parent: 'en' },
+					en: { domains: ['example.com'] },
+					fr: { domains: ['example.fr'] }
+				}
+			})
+		);
+		const seo = getSeoLinks({ url: 'https://example.com/about', locale: 'en' })!;
+		expect(seo.alternates).toEqual([
+			{ hreflang: 'en', href: 'https://example.com/about' },
+			{ hreflang: 'fr', href: 'https://example.fr/about' }
+		]);
 	});
 
 	it('accepts a URL object for url', () => {
@@ -161,5 +199,32 @@ describe('getSeoLinks', () => {
 		const seo = getSeoLinks({ url: 'https://example.com/fr/about' })!;
 		expect(seo.canonical).toBe('https://example.com/fr/about');
 		setServerLocaleAccessor(() => undefined);
+	});
+});
+
+describe('getSeoLinks — load dependency tracking and cookie query params', () => {
+	it('reads the url even with seo: false (so the layout load re-runs on navigation)', () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', seo: false, defaultLocale: 'en', locales: { en: {} } })
+		);
+		const url = new URL('https://example.com/cart');
+		let reads = 0;
+		Object.defineProperty(url, 'pathname', {
+			get: () => {
+				reads++;
+				return '/cart';
+			}
+		});
+		expect(getSeoLinks({ url })).toBeUndefined();
+		expect(reads).toBeGreaterThan(0);
+	});
+
+	it('cookie mode keeps only lang in canonical and alternates', () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'cookie', seo: true, defaultLocale: 'en', locales: { en: {}, fr: {} } })
+		);
+		const seo = getSeoLinks({ url: 'https://example.com/about?utm_source=x&lang=fr', locale: 'fr' })!;
+		expect(seo.canonical).toBe('https://example.com/about?lang=fr');
+		expect(seo.xDefault).toBe('https://example.com/about');
 	});
 });
