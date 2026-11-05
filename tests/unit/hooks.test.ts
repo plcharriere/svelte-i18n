@@ -82,11 +82,15 @@ async function callHandle(
 
 beforeEach(() => {
 	clearDictionaryCache();
-	// Prime locales so loadChain doesn't try to call loaders
+});
+
+// Prime the standard locales so loadChain doesn't try to call loaders.
+// Must run AFTER setCurrentConfig because the dict cache is keyed by config.
+function primeStandardDicts() {
 	primeDictionary('en', { hello: 'Hello' });
 	primeDictionary('fr', { hello: 'Bonjour' });
 	primeDictionary('en-GB', { hello: 'Hello (UK)' });
-});
+}
 
 describe('createI18nHandle — path mode', () => {
 	function setPathConfig(
@@ -100,6 +104,7 @@ describe('createI18nHandle — path mode', () => {
 				locales: { en: {}, fr: {}, 'en-GB': { parent: 'en' } }
 			})
 		);
+		primeStandardDicts();
 	}
 
 	it('301-redirects /en/about → /about by default', async () => {
@@ -212,6 +217,7 @@ describe('createI18nHandle — cookie mode', () => {
 				locales: { en: {}, fr: {} }
 			})
 		);
+		primeStandardDicts();
 	}
 
 	it('falls back to default locale when no cookie or ?lang', async () => {
@@ -408,6 +414,7 @@ describe('createI18nHandle — domain mode', () => {
 				}
 			})
 		);
+		primeStandardDicts();
 	}
 
 	it('matches the configured domain to a locale', async () => {
@@ -430,5 +437,76 @@ describe('createI18nHandle — domain mode', () => {
 		const { response, resolveCalled } = await callHandle(event);
 		expect(resolveCalled).toBe(false);
 		expect(response.status).toBe(404);
+	});
+});
+
+describe('createI18nHandle — resolveConfig (per-request)', () => {
+	it('handle uses the resolved config and ignores the singleton', async () => {
+		// Singleton: en/it
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'path',
+				defaultLocale: 'en',
+				locales: { en: {}, it: {} }
+			})
+		);
+		// Per-request resolver returns a totally different config: en/fr
+		const tenant = normalizeConfig({
+			mode: 'path',
+			defaultLocale: 'en',
+			locales: { en: {}, fr: {} }
+		});
+
+		const handleFn = createI18nHandle({
+			resolveConfig: () => tenant
+		});
+
+		// Prime fr dict in the tenant's cache (must be done in the tenant scope).
+		const { runWithConfig } = await import('../../src/lib/hooks.ts');
+		runWithConfig(tenant, () => {
+			primeDictionary('en', { hello: 'Hello-tenant' });
+			primeDictionary('fr', { hello: 'Bonjour-tenant' });
+		});
+
+		const event = makeEvent('http://x/fr/about');
+		await handleFn({
+			event,
+			resolve: ((evt) =>
+				new Response('ok', {
+					status: 200
+				})) as Parameters<typeof handleFn>[0]['resolve']
+		});
+		const i18n = (
+			event.locals as unknown as {
+				i18n: { locale: string; dictionaries: Record<string, unknown> };
+			}
+		).i18n;
+		expect(i18n.locale).toBe('fr');
+		expect(i18n.dictionaries.fr).toEqual({ hello: 'Bonjour-tenant' });
+	});
+
+	it('resolveConfig may be async', async () => {
+		const tenant = normalizeConfig({
+			mode: 'path',
+			defaultLocale: 'en',
+			locales: { en: {} }
+		});
+		const { runWithConfig } = await import('../../src/lib/hooks.ts');
+		runWithConfig(tenant, () => {
+			primeDictionary('en', { hello: 'H' });
+		});
+		const handleFn = createI18nHandle({
+			resolveConfig: async () => {
+				await Promise.resolve();
+				return tenant;
+			}
+		});
+		const event = makeEvent('http://x/about');
+		await handleFn({
+			event,
+			resolve: ((evt) =>
+				new Response('ok', { status: 200 })) as Parameters<typeof handleFn>[0]['resolve']
+		});
+		expect((event.locals as { i18n: { locale: string } }).i18n.locale).toBe('en');
 	});
 });

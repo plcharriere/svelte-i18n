@@ -210,9 +210,11 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 
 The locale helpers (`setLocale` and friends) are re-exported standalone from `@plcharriere/svelte-i18n` with loose `string` typing — use those if you don't need locale-code type-checking.
 
-Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest? })`.
+Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest?, resolveConfig? })`, `runWithConfig(config, fn)`. See [Multi-tenant servers](#multi-tenant-servers).
 
 Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n()` — see [Per-route scoping](#per-route-scoping).
+
+`createI18nReroute` accepts an optional `{ resolveConfig?: ({ url }) => config }` for the same multi-tenant case.
 
 ## Routing modes
 
@@ -290,6 +292,53 @@ That's it. Your existing `hooks.server.ts` stays exactly as it was — `createI1
 **Limitations:** dynamic keys (`t(someVar)`) can't be discovered. Reference them as literals somewhere on the route — e.g. `t('errors.generic')` — to force them into the shipped set, or accept they'll resolve from the fallback chain instead.
 
 **Dev HMR:** edit a locale file and translations swap in place. No reload, no state loss.
+
+## Multi-tenant servers
+
+When one SvelteKit process serves multiple sites — each with its own `locales`, `defaultLocale`, and translations — pass `resolveConfig` to scope the active config per request:
+
+```ts
+// hooks.server.ts
+import { normalizeConfig } from '@plcharriere/svelte-i18n';
+import { createI18nHandle } from '@plcharriere/svelte-i18n/server';
+
+const configs = new Map<string, ReturnType<typeof normalizeConfig>>();
+
+export const handle = createI18nHandle({
+  resolveConfig: async (event) => {
+    const tenant = event.url.host;
+    let resolved = configs.get(tenant);
+    if (!resolved) {
+      resolved = normalizeConfig(await loadTenantConfig(tenant));
+      configs.set(tenant, resolved);
+    }
+    return resolved;
+  }
+});
+```
+
+```ts
+// hooks.ts — path mode only
+import { createI18nReroute } from '@plcharriere/svelte-i18n';
+
+export const reroute = createI18nReroute({
+  resolveConfig: ({ url }) => configs.get(url.host) ?? FALLBACK_CONFIG
+});
+```
+
+The handle wraps each request in an AsyncLocalStorage scope so concurrent requests can't see each other's config. The dictionary cache is keyed by the config object via `WeakMap` — drop a tenant from your `configs` map and its cache becomes GC-eligible. Reroute is synchronous; cache normalized configs by host and look them up directly.
+
+For non-handle SSR work (background jobs, scheduled renders), `runWithConfig` enters a scope manually:
+
+```ts
+import { runWithConfig } from '@plcharriere/svelte-i18n/server';
+
+runWithConfig(tenantConfig, () => {
+  // t(), getSeoLinks(), getCurrentLocale() all see tenantConfig in here
+});
+```
+
+Don't call `createI18n()` in multi-tenant mode — it writes a process-wide singleton, which is meaningless when serving multiple sites. Build per-tenant configs with `normalizeConfig()` and hand them to the resolver.
 
 ## Gotcha: reactivity
 

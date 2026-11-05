@@ -77,7 +77,8 @@ function makeConfig(
 		domainFallback: 'default' as const,
 		seo: true,
 		syncTabs: overrides.syncTabs ?? true,
-		syncChannel: overrides.syncChannel ?? 'svelte-i18n'
+		syncChannel: overrides.syncChannel ?? 'svelte-i18n',
+		warnings: true
 	};
 }
 

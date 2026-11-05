@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizeConfig } from '../../src/lib/config.ts';
+import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import {
 	clearDictionaryCache,
 	getCachedDictionary,
@@ -20,6 +20,7 @@ const config = normalizeConfig({
 });
 
 beforeEach(() => {
+	setCurrentConfig(config);
 	clearDictionaryCache();
 	vi.restoreAllMocks();
 });
@@ -134,5 +135,53 @@ describe('primeDictionary / getCachedDictionary', () => {
 			a: { b: { c: { d: { e: 'leaf' } } } }
 		});
 		expect(resolveMessage('a.b.c.d.e', 'en', config)?.message).toBe('leaf');
+	});
+});
+
+describe('per-config dict cache isolation', () => {
+	it('two configs hold independent caches keyed by the config object', async () => {
+		const { runWithConfig } = await import('../../src/lib/hooks.ts');
+
+		const configA = normalizeConfig({
+			defaultLocale: 'en',
+			locales: { en: {}, fr: {} }
+		});
+		const configB = normalizeConfig({
+			defaultLocale: 'en',
+			locales: { en: {}, de: {} }
+		});
+
+		runWithConfig(configA, () => {
+			primeDictionary('en', { greet: 'Hello-A' });
+		});
+		runWithConfig(configB, () => {
+			primeDictionary('en', { greet: 'Hello-B' });
+		});
+
+		runWithConfig(configA, () => {
+			expect(getCachedDictionary('en')).toEqual({ greet: 'Hello-A' });
+		});
+		runWithConfig(configB, () => {
+			expect(getCachedDictionary('en')).toEqual({ greet: 'Hello-B' });
+		});
+	});
+
+	it('resolveMessage reads from the active config cache', async () => {
+		const { runWithConfig } = await import('../../src/lib/hooks.ts');
+
+		const configA = normalizeConfig({
+			defaultLocale: 'en',
+			locales: { en: {} }
+		});
+		const configB = normalizeConfig({
+			defaultLocale: 'en',
+			locales: { en: {} }
+		});
+
+		runWithConfig(configA, () => primeDictionary('en', { msg: 'A' }));
+		runWithConfig(configB, () => primeDictionary('en', { msg: 'B' }));
+
+		expect(resolveMessage('msg', 'en', configA)?.message).toBe('A');
+		expect(resolveMessage('msg', 'en', configB)?.message).toBe('B');
 	});
 });

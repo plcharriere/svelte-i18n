@@ -69,6 +69,13 @@ export type I18nConfig<L extends LocalesMap = LocalesMap> = {
 	 */
 	syncTabs?: boolean;
 	/**
+	 * Emit dev diagnostics (missing keys, fallback-to-default, missing
+	 * params) via `console.warn`. Defaults to `true`. Set `false` for
+	 * configs where fallback is expected behavior (e.g. multi-tenant CMS
+	 * content). `strict: true` still throws regardless.
+	 */
+	warnings?: boolean;
+	/**
 	 * `BroadcastChannel` name used when `syncTabs` is enabled. Defaults to
 	 * `'svelte-i18n'`. Override if you have multiple apps on the same origin
 	 * that should not share the channel.
@@ -89,6 +96,7 @@ export type ResolvedI18nConfig = {
 	seo: boolean;
 	syncTabs: boolean;
 	syncChannel: string;
+	warnings: boolean;
 };
 
 export type SeoLinks = {
@@ -97,11 +105,18 @@ export type SeoLinks = {
 	xDefault?: string;
 };
 
+/** The serializable half of a `ResolvedI18nConfig` (everything but the loaders). Multi-tenant pages
+ *  ship it to the client so client-side APIs (`t()`, `setLocale()`, `getLocales()`…) resolve against
+ *  the tenant's config instead of the process singleton — the AsyncLocalStorage scope only exists on
+ *  the server, so without this the client would fall back to the app's own `createI18n()` config. */
+export type ClientI18nConfig = Omit<ResolvedI18nConfig, 'loaders'>;
+
 export type I18nPageData = {
 	locale: LocaleCode;
 	rtl?: boolean;
 	dictionaries?: Record<LocaleCode, Dictionary>;
 	seo?: SeoLinks;
+	clientConfig?: ClientI18nConfig;
 };
 
 declare const __typedParams: unique symbol;

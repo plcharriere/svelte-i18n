@@ -1,4 +1,4 @@
-import { fallbackChain } from './config.ts';
+import { fallbackChain, peekCurrentConfig } from './config.ts';
 import type {
 	Dictionary,
 	LocaleCode,
@@ -8,27 +8,54 @@ import { warn } from './warnings.ts';
 
 type FlatEntry = { locale: LocaleCode; message: string };
 
-const cache: Map<LocaleCode, Dictionary> = new Map();
-const pending: Map<LocaleCode, Promise<Dictionary>> = new Map();
-const flatCache: Map<LocaleCode, Map<string, FlatEntry>> = new Map();
+type DictCache = {
+	cache: Map<LocaleCode, Dictionary>;
+	pending: Map<LocaleCode, Promise<Dictionary>>;
+	flatCache: Map<LocaleCode, Map<string, FlatEntry>>;
+	warnedFallback: Set<string>;
+	warnedMissing: Set<string>;
+};
+
+const caches = new WeakMap<ResolvedI18nConfig, DictCache>();
+
+function getCache(config: ResolvedI18nConfig): DictCache {
+	let c = caches.get(config);
+	if (!c) {
+		c = {
+			cache: new Map(),
+			pending: new Map(),
+			flatCache: new Map(),
+			warnedFallback: new Set(),
+			warnedMissing: new Set()
+		};
+		caches.set(config, c);
+	}
+	return c;
+}
 
 export function primeDictionary(code: LocaleCode, dict: Dictionary): void {
-	if (cache.get(code) === dict) return;
-	cache.set(code, dict);
-	flatCache.clear();
+	const config = peekCurrentConfig();
+	if (!config) return;
+	const c = getCache(config);
+	if (c.cache.get(code) === dict) return;
+	c.cache.set(code, dict);
+	c.flatCache.clear();
 }
 
 export function getCachedDictionary(code: LocaleCode): Dictionary | undefined {
-	return cache.get(code);
+	const config = peekCurrentConfig();
+	if (!config) return undefined;
+	return getCache(config).cache.get(code);
 }
 
 export async function loadDictionary(
 	code: LocaleCode,
 	config: ResolvedI18nConfig
 ): Promise<Dictionary | undefined> {
-	const existing = cache.get(code);
+	const c = getCache(config);
+	const existing = c.cache.get(code);
 	if (existing) return existing;
-	const inFlight = pending.get(code);
+	const inFlight = c.pending.get(code);
 	if (inFlight) return inFlight;
 	const loader = config.loaders[code];
 	if (!loader) {
@@ -41,15 +68,15 @@ export async function loadDictionary(
 			mod && typeof mod === 'object' && 'default' in mod
 				? (mod as { default: Dictionary }).default
 				: (mod as Dictionary);
-		cache.set(code, dict);
-		flatCache.clear();
+		c.cache.set(code, dict);
+		c.flatCache.clear();
 		return dict;
 	})();
-	pending.set(code, promise);
+	c.pending.set(code, promise);
 	try {
 		return await promise;
 	} finally {
-		pending.delete(code);
+		c.pending.delete(code);
 	}
 }
 
@@ -82,31 +109,30 @@ function getFlatView(
 	locale: LocaleCode,
 	config: ResolvedI18nConfig
 ): Map<string, FlatEntry> {
-	let flat = flatCache.get(locale);
+	const c = getCache(config);
+	let flat = c.flatCache.get(locale);
 	if (flat) return flat;
 	flat = new Map();
 	const chain = fallbackChain(locale, config);
-	for (const c of chain) {
-		const dict = cache.get(c);
-		if (dict) flattenInto(dict, '', c, flat);
+	for (const code of chain) {
+		const dict = c.cache.get(code);
+		if (dict) flattenInto(dict, '', code, flat);
 	}
-	flatCache.set(locale, flat);
+	c.flatCache.set(locale, flat);
 	return flat;
 }
-
-const warnedFallback = new Set<string>();
-const warnedMissing = new Set<string>();
 
 export function resolveMessage(
 	key: string,
 	locale: LocaleCode,
 	config: ResolvedI18nConfig
 ): FlatEntry | undefined {
+	const c = getCache(config);
 	const entry = getFlatView(locale, config).get(key);
 	if (!entry) {
 		const warnKey = `${locale}::${key}`;
-		if (!warnedMissing.has(warnKey)) {
-			warnedMissing.add(warnKey);
+		if (!c.warnedMissing.has(warnKey)) {
+			c.warnedMissing.add(warnKey);
 			warn('missing-key', `Translation key "${key}" not found in any locale.`);
 		}
 		return undefined;
@@ -116,8 +142,8 @@ export function resolveMessage(
 		locale !== config.defaultLocale
 	) {
 		const warnKey = `${locale}::${key}`;
-		if (!warnedFallback.has(warnKey)) {
-			warnedFallback.add(warnKey);
+		if (!c.warnedFallback.has(warnKey)) {
+			c.warnedFallback.add(warnKey);
 			warn(
 				'fallback-to-default',
 				`Key "${key}" missing from "${locale}"; used default "${config.defaultLocale}".`
@@ -128,9 +154,12 @@ export function resolveMessage(
 }
 
 export function clearDictionaryCache(): void {
-	cache.clear();
-	pending.clear();
-	flatCache.clear();
-	warnedFallback.clear();
-	warnedMissing.clear();
+	const config = peekCurrentConfig();
+	if (!config) return;
+	const c = getCache(config);
+	c.cache.clear();
+	c.pending.clear();
+	c.flatCache.clear();
+	c.warnedFallback.clear();
+	c.warnedMissing.clear();
 }

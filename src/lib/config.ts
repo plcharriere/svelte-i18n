@@ -1,4 +1,6 @@
+import { getServerConfig } from './ssr-store.ts';
 import type {
+	ClientI18nConfig,
 	I18nConfig,
 	LocaleCode,
 	LocaleDefinition,
@@ -75,7 +77,8 @@ export function normalizeConfig<L extends LocalesMap>(
 		domainFallback: config.domainFallback ?? 'default',
 		seo: config.seo ?? true,
 		syncTabs: config.syncTabs ?? true,
-		syncChannel: config.syncChannel ?? 'svelte-i18n'
+		syncChannel: config.syncChannel ?? 'svelte-i18n',
+		warnings: config.warnings ?? true
 	};
 }
 
@@ -99,11 +102,34 @@ export function fallbackChain(
 
 let current: ResolvedI18nConfig | undefined;
 
+// The tenant config a multi-tenant page shipped in its data (client-side counterpart of the server's
+// AsyncLocalStorage scope — see `setupI18n`). Kept identity-stable while the payload is unchanged so
+// the per-config dictionary cache (a WeakMap keyed by the config object) survives navigations.
+let clientTenant: ResolvedI18nConfig | undefined;
+let clientTenantKey: string | undefined;
+
 export function setCurrentConfig(config: ResolvedI18nConfig): void {
 	current = config;
 }
 
+/** Adopt (or clear, with `undefined`) the tenant config shipped by a multi-tenant page. Client-side
+ *  only — the server resolves per request via AsyncLocalStorage. */
+export function setClientTenantConfig(config: ClientI18nConfig | undefined): void {
+	if (!config) {
+		clientTenant = undefined;
+		clientTenantKey = undefined;
+		return;
+	}
+	const key = JSON.stringify(config);
+	if (key === clientTenantKey) return;
+	clientTenantKey = key;
+	clientTenant = { ...config, loaders: {} };
+}
+
 export function getCurrentConfig(): ResolvedI18nConfig {
+	const scoped = getServerConfig();
+	if (scoped) return scoped;
+	if (clientTenant) return clientTenant;
 	if (!current) {
 		throw new Error(
 			'[svelte-i18n] createI18n() must be called before using translation APIs.'
@@ -113,5 +139,11 @@ export function getCurrentConfig(): ResolvedI18nConfig {
 }
 
 export function peekCurrentConfig(): ResolvedI18nConfig | undefined {
+	return getServerConfig() ?? clientTenant ?? current;
+}
+
+/** The raw module singleton (createI18n's config), ignoring any request/tenant scope. Lets the handle
+ *  tell a tenant config apart from a resolver that fell back to the singleton. */
+export function getSingletonConfig(): ResolvedI18nConfig | undefined {
 	return current;
 }
