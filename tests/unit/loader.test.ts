@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizeConfig } from '../../src/lib/config.ts';
+import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import {
 	clearDictionaryCache,
 	getCachedDictionary,
@@ -54,15 +54,26 @@ describe('loadDictionary', () => {
 		expect(loader).toHaveBeenCalledTimes(1);
 	});
 
-	it('returns undefined when no loader is registered', async () => {
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
+	it('treats a locale without a loader as empty: a root locale warns once, a variant never', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const config = normalizeConfig({
 			mode: 'path',
 			defaultLocale: 'en',
-			locales: { en: {} } // no load
+			locales: { en: {}, 'en-GB': { parent: 'en' } } // no loaders
 		});
-		const res = await loadDictionary('en', config);
-		expect(res).toBeUndefined();
+		expect(await loadDictionary('en', config)).toEqual({});
+		expect(await loadDictionary('en', config)).toEqual({});
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(String(warn.mock.calls[0][0])).toMatch(/missing-loader/);
+		expect(await loadDictionary('en-GB', config)).toEqual({});
+		expect(warn).toHaveBeenCalledTimes(1);
+	});
+
+	it('in strict mode, keeps rejecting a root locale without a loader', async () => {
+		const config = normalizeConfig({ mode: 'path', strict: true, defaultLocale: 'en', locales: { en: {} } });
+		setCurrentConfig(config);
+		await expect(loadDictionary('en', config)).rejects.toThrow(/missing-loader/);
+		await expect(loadDictionary('en', config)).rejects.toThrow(/missing-loader/);
 	});
 
 	it('unwraps module.default or uses the module directly', async () => {
@@ -134,5 +145,15 @@ describe('loadChain', () => {
 		expect(getCachedDictionary('pt-BR')).toEqual({});
 		expect(getCachedDictionary('pt')).toEqual({ shared: 'pt' });
 		expect(getCachedDictionary('en')).toEqual({ shared: 'en' });
+	});
+});
+
+describe('loadChain / loadDictionary without a config argument', () => {
+	it('use the createI18n() config', async () => {
+		const load = vi.fn(async () => ({ default: { a: 'A' } }));
+		setCurrentConfig(normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: { load } } }));
+		await loadChain('en');
+		expect(load).toHaveBeenCalledTimes(1);
+		expect(await loadDictionary('en')).toEqual({ a: 'A' });
 	});
 });

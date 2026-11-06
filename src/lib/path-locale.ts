@@ -4,14 +4,18 @@ export function extractPathLocale(
 	pathname: string,
 	config: ResolvedI18nConfig
 ): { code: LocaleCode | undefined; rest: string } {
-	const trimmed = pathname.replace(/^\/+/, '');
-	const slash = trimmed.indexOf('/');
-	const candidate = slash === -1 ? trimmed : trimmed.slice(0, slash);
-	if (!candidate) return { code: undefined, rest: pathname };
-	const code = findCode(candidate, config);
+	// Index-based (no regex, no intermediate strings): this runs for every request (reroute,
+	// handle) and for every link the SSR rewrite and the client localize.
+	let start = 0;
+	while (pathname.charCodeAt(start) === 47) start++; // '/'
+	const slash = pathname.indexOf('/', start);
+	const end = slash === -1 ? pathname.length : slash;
+	if (end === start) return { code: undefined, rest: pathname };
+	const code = findCode(pathname.slice(start, end), config);
 	if (!code) return { code: undefined, rest: pathname };
-	const rest = '/' + trimmed.slice(candidate.length).replace(/^\/+/, '');
-	return { code, rest };
+	let restStart = end;
+	while (pathname.charCodeAt(restStart) === 47) restStart++;
+	return { code, rest: '/' + pathname.slice(restStart) };
 }
 
 /**
@@ -32,16 +36,26 @@ export function localizePath(
 	return prefix + rest;
 }
 
+/** Split a root-relative href into its path and its `?query#hash` suffix. */
+export function splitHref(href: string): [path: string, suffix: string] {
+	const cut = href.search(/[?#]/);
+	return cut === -1 ? [href, ''] : [href.slice(0, cut), href.slice(cut)];
+}
+
 /** Localize a locale-free, root-relative href (`/cart?x#y`), leaving its query and hash alone. */
 export function localizeHref(
 	href: string,
 	code: LocaleCode,
 	config: ResolvedI18nConfig
 ): string {
-	const cut = href.search(/[?#]/);
-	const path = cut === -1 ? href : href.slice(0, cut);
-	const suffix = cut === -1 ? '' : href.slice(cut);
+	const [path, suffix] = splitHref(href);
 	return localizePath(path, code, config) + suffix;
+}
+
+/** Whether a `rel` attribute value contains the `external` token (`rel="noopener external"`), the
+ *  SvelteKit signal for a link the router doesn't handle. Whole tokens only: not `no-external`. */
+export function isExternalRel(rel: string | null): boolean {
+	return rel !== null && /(?:^|\s)external(?:\s|$)/i.test(rel);
 }
 
 /** Marks an anchor whose href the library localized, holding the original (locale-free) href, so
@@ -50,14 +64,54 @@ export const LOCALIZED_HREF_ATTR = 'data-i18n-href';
 /** Same, for a `<form action>`. */
 export const LOCALIZED_ACTION_ATTR = 'data-i18n-action';
 
+/**
+ * The one rule for localizing an `<a href>` / `<form action>`, shared by the SSR rewrite and the
+ * client. `original` is the element's `data-i18n-*` marker (`null` when it has none: always, during
+ * SSR). Returns the value to set and the marker to keep (`null` = none), or `undefined` when the
+ * value isn't a root-relative app path and the element is left alone.
+ * - A value we localized before (it matches its marker, with any locale prefix) is re-localized
+ *   from the marker, so it follows locale switches.
+ * - Any other value that already names a locale is an explicit link (a language switcher) and is
+ *   kept, marker dropped.
+ * - The default locale gets the unprefixed original and no marker.
+ */
+export function localizeLink(
+	value: string,
+	original: string | null,
+	code: LocaleCode,
+	config: ResolvedI18nConfig
+): { value: string; original: string | null } | undefined {
+	if (value.charCodeAt(0) !== 47 || value.charCodeAt(1) === 47) return undefined; // '/', not '//'
+	const [path, suffix] = splitHref(value);
+	const { code: existing, rest } = extractPathLocale(path, config);
+	if (original !== null && (existing ? rest + suffix : value) === original) {
+		// Ours, possibly localized for another locale (or reset to the original by hydration).
+		const target = localizeHref(original, code, config);
+		return { value: target, original: target === original ? null : original };
+	}
+	if (existing) return { value, original: null };
+	const target = localizePath(path, code, config) + suffix;
+	return { value: target, original: target === value ? null : value };
+}
+
+// Case-insensitive code lookup per config (`/FR/about` → `fr`), built once. `lengths` rejects most
+// non-locale segments (`page`, `about`) without lowercasing them.
+type CodeIndex = { byLower: Map<string, LocaleCode>; lengths: Set<number> };
+const codeIndexes = new WeakMap<ResolvedI18nConfig, CodeIndex>();
+
 function findCode(
 	candidate: string,
 	config: ResolvedI18nConfig
 ): LocaleCode | undefined {
-	if (Object.hasOwn(config.locales, candidate)) return candidate;
-	const lower = candidate.toLowerCase();
-	for (const code of config.codes) {
-		if (code.toLowerCase() === lower) return code;
+	let index = codeIndexes.get(config);
+	if (!index) {
+		index = {
+			byLower: new Map(config.codes.map((c) => [c.toLowerCase(), c])),
+			lengths: new Set(config.codes.map((c) => c.length))
+		};
+		codeIndexes.set(config, index);
 	}
-	return undefined;
+	if (!index.lengths.has(candidate.length)) return undefined;
+	if (Object.hasOwn(config.locales, candidate)) return candidate;
+	return index.byLower.get(candidate.toLowerCase());
 }

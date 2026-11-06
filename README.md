@@ -268,7 +268,8 @@ createI18n({
   cookieName: 'locale',      // cookie mode only
   domainFallback: 'default', // 'default' | '404' (domain mode)
   seo: true,                 // pass `false` to suppress getSeoLinks() output
-  warnings: true,            // pass `false` to silence dev warnings (strict still throws)
+  warnings: true,            // pass `false` to silence dev warnings (strict still throws);
+                             // each kind is reported once per key, capped at 1,000 keys per process
 
   // cookie mode only — cross-tab locale sync via BroadcastChannel
   syncTabs: true,            // disable with `false`
@@ -298,9 +299,12 @@ That's it. Your existing `hooks.server.ts` stays exactly as it was — `createI1
 
 **Keep the layout load navigation-aware:** each route's keys reach the browser through the root `+layout.server.ts` load, which SvelteKit only re-runs on client navigation if it reads something that changed. `getSeoLinks({ url })` reads `url` (even with `seo: false`), so the load above re-runs. A load that only returns `locals.i18n` must touch `url` itself (`url.pathname;`). Otherwise the browser keeps the first route's keys.
 
-**What's scanned:** for each route, its `+page.svelte` and universal `+page.ts` / `+page.js`, every `+layout.svelte` (including `+layout@….svelte` resets), universal `+layout.ts` and `+error.svelte` above it, plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()`, `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `$lib` and every `kit.alias` entry. Calls are `t('key')`, `t("key")`, ``t(`key`)`` (no `${}`), and calls through an import alias (`import { t as tr }`). Server-only files (`+page.server.ts`…) aren't scanned: they translate against the full dictionary on the server.
+**What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()`, `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `$lib` and every `kit.alias` entry. Calls are `t('key')`, `t("key")`, ``t(`key`)`` (no `${}`), and calls through an import alias (`import { t as tr }`). Load files aren't scanned. Server loads (`+page.server.ts`…) translate against the full dictionary on the server.
 
-**Limitations:** member calls (`i18n.t('x')`) and renamed destructuring (`const { t: tr } = createI18n(…)`) aren't scanned; call the destructured `t`. Dynamic keys (`t(someVar)`) can't be discovered. Reference them as literals somewhere on the route — e.g. `t('errors.generic')` — to force them into the shipped set, or accept they'll resolve from the fallback chain instead.
+**Limitations:**
+- Member calls (`i18n.t('x')`) and renamed destructuring (`const { t: tr } = createI18n(…)`) aren't scanned. Call the destructured `t`.
+- Dynamic keys (`t(someVar)`) can't be discovered. Pruning removes them from every locale's dictionary, so they render on the server and then come out blank after hydration (strict mode throws). Reference them as literals somewhere on the route or its layouts, e.g. `t('errors.notFound')`, so they're shipped.
+- Don't call `t()` in universal loads (`+page.ts`, `+layout.ts`). SvelteKit re-runs them in the browser during hydration, and on client navigation, before `<I18n />` has the new page's dictionaries, so they'd return `''` or the previous page's text. Return keys and params from the load and translate in the component, or translate in a server load.
 
 **Dev HMR:** edit a locale file and translations swap in place. No reload, no state loss. Start using a new key in a component and the page refetches its data, so the key shows up without a reload.
 
@@ -327,7 +331,7 @@ Svelte 5 flags the broken pattern with a `state_referenced_locally` warning. Lis
 
 ## Details
 
-See [`SPECS.md`](./SPECS.md) for the full specification — every requirement, every config option, every warning code.
+See [`SPECS.md`](./SPECS.md) for the full specification — requirements, config options and warning codes.
 
 ## License
 

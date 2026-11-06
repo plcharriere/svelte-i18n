@@ -180,6 +180,9 @@ Requirements for path mode:
 - The canonical public route for the default language may be the unprefixed route.
 - Router integration should support browsing the default language through `/`-based routes without requiring the `/en` prefix.
 - Unsupported language-like prefixes must produce a not found response. The library must not silently strip or remap an unknown prefix, because doing so would mask broken links and produce two URLs (`/xx/about` and `/about`) for the same content.
+- For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML and again in the DOM after a client-side switch. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone.
+- Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle.
+- A locale root must be built without a trailing slash (`/fr`), matching SvelteKit's default `trailingSlash`.
 
 ### Cookie Mode
 
@@ -211,7 +214,8 @@ Requirements for domain mode:
 - The base domain may resolve to the default language.
 - Locale resolution in domain mode must happen before rendering localized content.
 - If the request host does not match a configured locale mapping, the library must either fall back to the default language or reject the request, depending on configuration.
-- If multiple locales declare the same domain, the first matching locale definition must win.
+- If multiple locales list the same domain, the first one in declaration order must win, except that a variant never takes a domain from its parent: a variant's inherited `domains` belong to the parent, whatever the declaration order.
+- `setLocale()` to a locale with no domain of its own, and SEO alternates for it, must be skipped (with a `no-domain-mapping` warning for `setLocale()`).
 
 Example metadata:
 
@@ -248,6 +252,8 @@ Path mode, cookie mode, and domain mode should be treated as distinct configurat
 - `seo?: boolean` — gate for the SEO helper defined in §12. When `false`, `getSeoLinks()` returns `undefined` so callers can wire `seo: getSeoLinks(...)` unconditionally without emitting tags. Defaults to `true`.
 - `syncTabs?: boolean` — cross-tab locale sync via `BroadcastChannel` in `cookie` mode. Defaults to `true`. No effect outside cookie mode.
 - `syncChannel?: string` — `BroadcastChannel` name used when `syncTabs` is enabled. Defaults to `'svelte-i18n'`.
+- `defaultLocalePath?: 'redirect' | 'allow' | '404'` — path mode: what a request for the default locale's prefixed URL (`/en/about`) gets. `'redirect'` (301, or 308 for non-GET requests) to the unprefixed URL, `'allow'` serves both, `'404'` rejects it. Defaults to `'redirect'`.
+- `warnings?: boolean` — emit diagnostics via `console.warn`. Defaults to `true`. `strict` still throws when `false`.
 
 ## 4. Locale Variants and Inheritance
 
@@ -874,6 +880,22 @@ The library must support validation and document-level locale integration.
 - The library must apply the resolved text direction to the `dir` attribute of the root `<html>` element.
 - The library should support head-tag integration for locale-aware metadata such as canonical links and alternate links.
 - Locale metadata may include a `domains` field for use in domain-based locale routing.
+
+### Warning Codes
+
+Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported once per key, capped at 1,000 distinct keys per code per process, after which a single notice says further warnings are suppressed. In strict mode every occurrence throws.
+
+| Code | When |
+| --- | --- |
+| `missing-key` | `t()` found the key in no locale of the fallback chain. |
+| `fallback-to-default` | The key came from the default locale as a cross-language fallback (not from a parent). |
+| `missing-param` | An ICU message is missing a parameter; a neutral value is substituted. |
+| `icu-error` | ICU formatting failed; `t()` returns `''`. |
+| `missing-loader` | A root locale (no `parent`) has no `load`. A variant without one is treated as empty, silently. |
+| `unknown-locale` | `setLocale()` was called with an unconfigured code. |
+| `no-domain-mapping` | Domain mode: `setLocale()` to a locale with no domain of its own. |
+| `dotted-schema-key` | A locale file uses a dotted property name instead of nested objects. |
+| `invalid-locale-code` | A configured code isn't a BCP 47 tag; formatting uses the corrected tag (`zh_TW` → `zh-TW`) or the runtime default. |
 
 ## 12. SEO Link Integration
 

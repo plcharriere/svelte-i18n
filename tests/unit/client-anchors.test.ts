@@ -86,6 +86,15 @@ describe('rewriteAnchor', () => {
 		}
 	});
 
+	it('matches the server on rel tokens: only a whole `external` token skips', () => {
+		const kept = anchor({ href: '/kept', rel: 'no-external external-link' });
+		rewriteAnchor(kept, 'fr', config);
+		expect(kept.attrs.get('href')).toBe('/fr/kept');
+		const skipped = anchor({ href: '/admin', rel: 'nofollow EXTERNAL' });
+		rewriteAnchor(skipped, 'fr', config);
+		expect(skipped.attrs.get('href')).toBe('/admin');
+	});
+
 	it('ignores external and protocol-relative links', () => {
 		for (const href of ['https://x.com/a', '//cdn.x.com/a', 'mailto:a@b.c', '#top']) {
 			const a = anchor({ href });

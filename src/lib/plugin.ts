@@ -54,14 +54,13 @@ function tAliases(src: string): string[] {
 	return names;
 }
 
-// Route files whose t() calls run in the browser for a page: the page and its universal load,
-// every layout above it (including `@` layout resets) and its universal load, and every error
-// boundary above it (SvelteKit renders the nearest `+error.svelte` with the failing route's data,
-// i.e. its pruned dictionary). Server-only files (`+page.server.ts`…) translate against the full
-// dictionary on the server and need nothing shipped.
-const PAGE_FILE_RE = /^\+page(?:@[^.]*)?\.svelte$|^\+page\.(?:ts|js)$/;
-const LAYOUT_FILE_RE =
-	/^\+layout(?:@[^.]*)?\.svelte$|^\+layout\.(?:ts|js)$|^\+error\.svelte$/;
+// Route components whose t() calls render in the browser for a page: the page, every layout above
+// it (including `@` layout resets), and every error boundary above it (SvelteKit renders the nearest
+// `+error.svelte` with the failing route's data, i.e. its pruned dictionary). Load files aren't
+// scanned: server loads translate against the full dictionary, and universal loads can't translate
+// reliably in the browser (they run before <I18n /> has the page's dictionaries — see README).
+const PAGE_FILE_RE = /^\+page(?:@[^.]*)?\.svelte$/;
+const LAYOUT_FILE_RE = /^\+layout(?:@[^.]*)?\.svelte$|^\+error\.svelte$/;
 
 /**
  * String aliases from Vite's resolved config — SvelteKit puts `$lib` (honoring `kit.files.lib`) and

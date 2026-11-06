@@ -1,3 +1,4 @@
+import { intlLocale } from './intl-locale.ts';
 import type {
 	I18nConfig,
 	LocaleCode,
@@ -41,6 +42,15 @@ export function normalizeConfig<L extends LocalesMap>(
 	const loaders: LocaleLoaderMap = {};
 	for (const code of Object.keys(config.locales)) {
 		const def = config.locales[code];
+		const tag = intlLocale(code);
+		if (tag?.toLowerCase() !== code.toLowerCase() && typeof console !== 'undefined') {
+			// Not routed through warn(): the config being normalized isn't active yet, so its
+			// strict / warnings options can't apply.
+			console.warn(
+				`[svelte-i18n] invalid-locale-code: "${code}" is not a BCP 47 language tag; ` +
+					(tag ? `plural, number and date rules use "${tag}".` : `formatting uses the runtime's default locale.`)
+			);
+		}
 		locales[code] = {
 			code,
 			label: def.label ?? inheritField<string>(code, 'label', config.locales),

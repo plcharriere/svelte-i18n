@@ -148,3 +148,14 @@ describe('fallbackChain', () => {
 		expect(fallbackChain('en-GB', resolved)).toEqual(['en-GB', 'en']);
 	});
 });
+
+describe('normalizeConfig — locale code validity', () => {
+	it('warns about codes that are not BCP 47 tags, naming the tag used for formatting', async () => {
+		const { vi } = await import('vitest');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		normalizeConfig({ defaultLocale: 'en', locales: { en: {}, zh_TW: {}, 'de-CH': {} } });
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(String(warn.mock.calls[0][0])).toMatch(/invalid-locale-code: "zh_TW".*"zh-TW"/);
+		warn.mockRestore();
+	});
+});

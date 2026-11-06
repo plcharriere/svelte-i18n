@@ -86,7 +86,7 @@ describe('svelteI18n plugin — manifest extraction', () => {
 		expect(m.routes['/about']).toEqual(['about.title', 'errors.root']);
 	});
 
-	it('includes keys from universal load files, not server-only ones', () => {
+	it('does not scan load files (server or universal)', () => {
 		file('src/routes/+layout.ts', "export const load = () => ({ t: t('layout.load') });");
 		file('src/routes/blog/+page.ts', "export const load = () => ({ title: t('blog.load') });");
 		file('src/routes/blog/+page.server.ts', "export const load = () => ({ x: t('blog.server') });");
@@ -94,7 +94,7 @@ describe('svelteI18n plugin — manifest extraction', () => {
 		const plugin = svelteI18n();
 		setup(plugin);
 		const m = getManifest(plugin);
-		expect(m.routes['/blog']).toEqual(['blog.load', 'blog.page', 'layout.load']);
+		expect(m.routes['/blog']).toEqual(['blog.page']);
 	});
 
 	it('handles @ layout-reset page and layout file names', () => {

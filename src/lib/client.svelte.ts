@@ -4,7 +4,8 @@ import { getCookieBroadcastChannel } from './broadcast.ts';
 import { primeDictionary } from './dictionary.ts';
 import {
 	extractPathLocale,
-	localizeHref,
+	isExternalRel,
+	localizeLink,
 	localizePath,
 	LOCALIZED_ACTION_ATTR,
 	LOCALIZED_HREF_ATTR
@@ -185,52 +186,29 @@ export function rewriteAnchor(
 	config: ResolvedI18nConfig
 ): void {
 	if (a.getAttribute('download') !== null) return;
-	if (/(^|\s)external(\s|$)/i.test(a.getAttribute('rel') ?? '')) return;
+	if (isExternalRel(a.getAttribute('rel'))) return;
 	rewriteLink(a, 'href', current, config);
 }
 
-function splitHref(href: string): [path: string, suffix: string] {
-	const cut = href.search(/[?#]/);
-	return cut === -1 ? [href, ''] : [href.slice(0, cut), href.slice(cut)];
-}
-
 /**
- * Localize a root-relative `href` / `action` for the active locale. Values the library localized
- * (here or during SSR) carry their original in `data-i18n-href` / `data-i18n-action`, so they can
- * be re-localized after a locale switch; a value that already points at a locale (`/fr/about` in a
- * language switcher) and isn't one of ours is an explicit link and is left alone.
+ * Apply `localizeLink` to an element's `href` / `action`, keeping its `data-i18n-*` marker in step.
  */
 function rewriteLink(
-	a: LinkElement,
+	el: LinkElement,
 	attr: 'href' | 'action',
 	current: LocaleCode,
 	config: ResolvedI18nConfig
 ): void {
+	const value = el.getAttribute(attr);
+	if (value === null) return;
 	const marker = attr === 'href' ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
-	const href = a.getAttribute(attr);
-	if (!href || !href.startsWith('/') || href.startsWith('//')) return;
-	const original = a.getAttribute(marker);
-	const [path, suffix] = splitHref(href);
-	const { code, rest } = extractPathLocale(path, config);
-
-	let source: string;
-	if (original !== null && (code ? rest + suffix : href) === original) {
-		// Ours, possibly localized for another locale (or reset to the original by hydration).
-		source = original;
-	} else if (code) {
-		// An explicit locale link — and if it carried our marker, its value was replaced since.
-		if (original !== null) a.removeAttribute(marker);
-		return;
-	} else {
-		source = href;
-	}
-
-	const target = localizeHref(source, current, config);
-	if (href !== target) a.setAttribute(attr, target);
-	if (target === source) {
-		// Default locale: the value is back to its original, nothing left to track.
-		if (original !== null) a.removeAttribute(marker);
-	} else if (original !== source) {
-		a.setAttribute(marker, source);
+	const original = el.getAttribute(marker);
+	const next = localizeLink(value, original, current, config);
+	if (!next) return;
+	if (next.value !== value) el.setAttribute(attr, next.value);
+	if (next.original === null) {
+		if (original !== null) el.removeAttribute(marker);
+	} else if (next.original !== original) {
+		el.setAttribute(marker, next.original);
 	}
 }

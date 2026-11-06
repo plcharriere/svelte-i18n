@@ -1,23 +1,43 @@
-import { fallbackChain, isInParentChain } from './config.ts';
+import { fallbackChain, getCurrentConfig, hasLocale, isInParentChain } from './config.ts';
 import type {
 	Dictionary,
 	LocaleCode,
 	ResolvedI18nConfig
 } from './types.ts';
-import { warn } from './warnings.ts';
+import { clearReportedWarnings, warn, warnOnce } from './warnings.ts';
 
-type FlatEntry = { locale: LocaleCode; message: string };
+export type MessageEntry = {
+	/** The locale whose dictionary holds the message. */
+	locale: LocaleCode;
+	message: string;
+	/**
+	 * The locale whose plural, number and date rules format it: the active locale when the message
+	 * is in the same language (`en-GB` showing `en`'s text formats en-GB dates), otherwise the
+	 * message's own (a French page falling back to English text keeps English plural rules).
+	 */
+	formatLocale: LocaleCode;
+	/** Served by the default locale as a cross-language fallback, not inherited from a parent. */
+	isFallback: boolean;
+	/** The fallback diagnostic for this entry was already reported. */
+	reported?: boolean;
+};
+
+/** Per active locale: its fallback chain and the messages looked up so far. */
+type LocaleView = { chain: LocaleCode[]; entries: Map<string, MessageEntry> };
 
 const cache: Map<LocaleCode, Dictionary> = new Map();
 const pending: Map<LocaleCode, Promise<Dictionary>> = new Map();
-const flatCache: Map<LocaleCode, Map<string, FlatEntry>> = new Map();
-const warnedFallback = new Set<string>();
-const warnedMissing = new Set<string>();
+
+// Views are filled lazily, one key at a time, so swapping a dictionary (every client navigation
+// primes the route's pruned dictionaries) costs nothing until keys are looked up again. They hold
+// only keys that exist, so their size is bounded by the dictionaries.
+let views = new Map<LocaleCode, LocaleView>();
+let viewsConfig: ResolvedI18nConfig | undefined;
 
 export function primeDictionary(code: LocaleCode, dict: Dictionary): void {
 	if (cache.get(code) === dict) return;
 	cache.set(code, dict);
-	flatCache.clear();
+	views.clear();
 }
 
 export function getCachedDictionary(code: LocaleCode): Dictionary | undefined {
@@ -26,7 +46,7 @@ export function getCachedDictionary(code: LocaleCode): Dictionary | undefined {
 
 export async function loadDictionary(
 	code: LocaleCode,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig = getCurrentConfig()
 ): Promise<Dictionary | undefined> {
 	const existing = cache.get(code);
 	if (existing) return existing;
@@ -34,8 +54,17 @@ export async function loadDictionary(
 	if (inFlight) return inFlight;
 	const loader = Object.hasOwn(config.loaders, code) ? config.loaders[code] : undefined;
 	if (!loader) {
-		warn('missing-loader', `No locale loader registered for "${code}".`);
-		return undefined;
+		// A variant with no translations of its own (`'en-GB': { parent: 'en' }`, kept for its
+		// formatting rules) is valid and simply empty. A root locale without a loader is probably a
+		// mistake: report it (in strict mode, on every request — the dictionary is cached only
+		// once warn() returns).
+		if (!(hasLocale(config, code) && config.locales[code].parent)) {
+			warn('missing-loader', `No locale loader registered for "${code}".`);
+		}
+		const empty: Dictionary = {};
+		cache.set(code, empty);
+		views.clear();
+		return empty;
 	}
 	const promise = (async () => {
 		const mod = await loader();
@@ -44,7 +73,7 @@ export async function loadDictionary(
 				? (mod as { default: Dictionary }).default
 				: (mod as Dictionary);
 		cache.set(code, dict);
-		flatCache.clear();
+		views.clear();
 		return dict;
 	})();
 	pending.set(code, promise);
@@ -57,43 +86,65 @@ export async function loadDictionary(
 
 export async function loadChain(
 	code: LocaleCode,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig = getCurrentConfig()
 ): Promise<void> {
 	const chain = fallbackChain(code, config);
+	if (chain.every((c) => cache.has(c))) return;
 	await Promise.all(chain.map((c) => loadDictionary(c, config)));
 }
 
-function flattenInto(
-	dict: Dictionary,
-	prefix: string,
-	locale: LocaleCode,
-	out: Map<string, FlatEntry>
-): void {
-	for (const key of Object.keys(dict)) {
-		const value = dict[key];
-		const path = prefix ? `${prefix}.${key}` : key;
-		if (typeof value === 'string') {
-			if (!out.has(path)) out.set(path, { locale, message: value });
-		} else if (value && typeof value === 'object') {
-			flattenInto(value as Dictionary, path, locale, out);
-		}
+function getView(locale: LocaleCode, config: ResolvedI18nConfig): LocaleView {
+	if (viewsConfig !== config) {
+		views = new Map();
+		viewsConfig = config;
 	}
+	let view = views.get(locale);
+	if (!view) {
+		view = { chain: fallbackChain(locale, config), entries: new Map() };
+		views.set(locale, view);
+	}
+	return view;
 }
 
-function getFlatView(
+function readPath(dict: Dictionary | undefined, path: string[]): string | undefined {
+	let node: unknown = dict;
+	for (const segment of path) {
+		if (!node || typeof node !== 'object' || !Object.hasOwn(node, segment)) {
+			return undefined;
+		}
+		node = (node as Record<string, unknown>)[segment];
+	}
+	return typeof node === 'string' ? node : undefined;
+}
+
+const language = (code: LocaleCode) => code.split(/[-_]/)[0].toLowerCase();
+
+function lookup(
+	key: string,
 	locale: LocaleCode,
 	config: ResolvedI18nConfig
-): Map<string, FlatEntry> {
-	let flat = flatCache.get(locale);
-	if (flat) return flat;
-	flat = new Map();
-	const chain = fallbackChain(locale, config);
-	for (const code of chain) {
-		const dict = cache.get(code);
-		if (dict) flattenInto(dict, '', code, flat);
+): MessageEntry | undefined {
+	const view = getView(locale, config);
+	const hit = view.entries.get(key);
+	if (hit) return hit;
+	const path = key.split('.');
+	for (const owner of view.chain) {
+		const message = readPath(cache.get(owner), path);
+		if (message === undefined) continue;
+		const entry: MessageEntry = {
+			locale: owner,
+			message,
+			formatLocale: language(owner) === language(locale) ? locale : owner,
+			// Inheriting from a parent is not a fallback, even when the parent is the default
+			// locale (`en-GB` → `en`): only the default appended at the end of the chain counts.
+			isFallback:
+				owner === config.defaultLocale &&
+				!isInParentChain(locale, config.defaultLocale, config)
+		};
+		view.entries.set(key, entry);
+		return entry;
 	}
-	flatCache.set(locale, flat);
-	return flat;
+	return undefined;
 }
 
 /**
@@ -105,30 +156,24 @@ export function resolveMessage(
 	locale: LocaleCode,
 	config: ResolvedI18nConfig,
 	quiet = false
-): FlatEntry | undefined {
-	const entry = getFlatView(locale, config).get(key);
-	const warnKey = `${locale}::${key}`;
+): MessageEntry | undefined {
+	const entry = lookup(key, locale, config);
+	if (quiet) return entry;
 	if (!entry) {
-		if (!quiet && !warnedMissing.has(warnKey)) {
-			// Marked only once warn() returns: in strict mode it throws, and it must keep throwing.
-			warn('missing-key', `Translation key "${key}" not found in any locale.`);
-			warnedMissing.add(warnKey);
-		}
+		warnOnce(
+			'missing-key',
+			`${locale}::${key}`,
+			`Translation key "${key}" not found in any locale.`
+		);
 		return undefined;
 	}
-	// Inheriting from a parent is not a fallback, even when the parent is the default locale
-	// (`en-GB` → `en`): only the default appended at the end of the chain counts.
-	if (
-		!quiet &&
-		entry.locale === config.defaultLocale &&
-		!isInParentChain(locale, config.defaultLocale, config) &&
-		!warnedFallback.has(warnKey)
-	) {
-		warn(
+	if (entry.isFallback && !entry.reported) {
+		warnOnce(
 			'fallback-to-default',
+			`${locale}::${key}`,
 			`Key "${key}" missing from "${locale}"; used default "${config.defaultLocale}".`
 		);
-		warnedFallback.add(warnKey);
+		entry.reported = true;
 	}
 	return entry;
 }
@@ -136,7 +181,6 @@ export function resolveMessage(
 export function clearDictionaryCache(): void {
 	cache.clear();
 	pending.clear();
-	flatCache.clear();
-	warnedFallback.clear();
-	warnedMissing.clear();
+	views.clear();
+	clearReportedWarnings();
 }

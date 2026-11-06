@@ -163,3 +163,48 @@ describe('resolveMessage diagnostics', () => {
 		expect(() => resolveMessage('nope', 'en', strict)).toThrow(/missing-key/);
 	});
 });
+
+describe('resolveMessage — lookup and bounded diagnostics', () => {
+	it('caps missing-key reports: one notice past 1,000 distinct keys, then silence', () => {
+		const cfg = normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {} } });
+		setCurrentConfig(cfg);
+		primeDictionary('en', {});
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		for (let i = 0; i < 1500; i++) resolveMessage(`errors.code${i}`, 'en', cfg);
+		expect(warn).toHaveBeenCalledTimes(1001);
+		expect(String(warn.mock.calls[1000][0])).toMatch(/further "missing-key" warnings are suppressed/);
+	});
+
+	it('resolves per key along the chain, preferring the variant, and sees re-primed dictionaries', () => {
+		primeDictionary('en', { a: { b: 'en-b', c: 'en-c' } });
+		primeDictionary('en-GB', { a: { b: 'gb-b' } });
+		expect(resolveMessage('a.b', 'en-GB', config)?.message).toBe('gb-b');
+		expect(resolveMessage('a.c', 'en-GB', config)?.message).toBe('en-c');
+		primeDictionary('en-GB', { a: { c: 'gb-c' } });
+		expect(resolveMessage('a.c', 'en-GB', config)?.message).toBe('gb-c');
+		expect(resolveMessage('a.b', 'en-GB', config)?.message).toBe('en-b');
+	});
+
+	it('ignores inherited Object.prototype members and non-string leaves', () => {
+		primeDictionary('en', { a: { b: 'x' } });
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(resolveMessage('a.constructor', 'en', config)).toBeUndefined();
+		expect(resolveMessage('a', 'en', config)).toBeUndefined();
+		expect(resolveMessage('toString', 'en', config)).toBeUndefined();
+	});
+
+	it('formats with the active locale only when the message is in the same language', () => {
+		const cfg = normalizeConfig({
+			mode: 'path',
+			defaultLocale: 'en',
+			// fr's parent is en: a fallback order across languages, not a variant.
+			locales: { en: {}, 'en-GB': { parent: 'en' }, fr: { parent: 'en' } }
+		});
+		setCurrentConfig(cfg);
+		primeDictionary('en', { x: 'X' });
+		primeDictionary('en-GB', {});
+		primeDictionary('fr', {});
+		expect(resolveMessage('x', 'en-GB', cfg)?.formatLocale).toBe('en-GB');
+		expect(resolveMessage('x', 'fr', cfg)?.formatLocale).toBe('en');
+	});
+});

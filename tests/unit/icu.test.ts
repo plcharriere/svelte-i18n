@@ -123,3 +123,32 @@ describe('formatMessage', () => {
 		);
 	});
 });
+
+describe('formatMessage — plain messages', () => {
+	it('returns text without ICU syntax unchanged, apostrophes included', () => {
+		for (const m of ["don't", "C'est l'heure", '#1 <b>bold</b> 100%', "a ' b"]) {
+			expect(formatMessage('en', m, undefined, ctx('k'))).toBe(m);
+		}
+	});
+
+	it("still runs ICU for '' escapes and placeholders", () => {
+		expect(formatMessage('en', "it''s", undefined, ctx('k'))).toBe("it's");
+		expect(formatMessage('en', "'{'literal'}'", undefined, ctx('k'))).toBe('{literal}');
+	});
+});
+
+describe('formatMessage — locale codes and repeated diagnostics', () => {
+	it('formats with a corrected tag when the code is not BCP 47 (zh_TW)', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(formatMessage('zh_TW', '{n, number}', { n: 1234.5 }, ctx('k'))).toBe(
+			new Intl.NumberFormat('zh-TW').format(1234.5)
+		);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it('reports a missing param once per key and param, not on every render', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		for (let i = 0; i < 5; i++) formatMessage('en', 'Hi {name}', {}, ctx('greeting.once'));
+		expect(warn).toHaveBeenCalledTimes(1);
+	});
+});

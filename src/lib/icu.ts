@@ -1,5 +1,6 @@
 import IntlMessageFormat from 'intl-messageformat';
-import { warn } from './warnings.ts';
+import { intlLocale } from './intl-locale.ts';
+import { warnOnce } from './warnings.ts';
 
 type Cache = Map<string, IntlMessageFormat>;
 type ArgInfo = Map<string, ArgKind>;
@@ -20,7 +21,7 @@ function getFormatter(locale: string, message: string): IntlMessageFormat {
 	}
 	let formatter = perLocale.get(message);
 	if (!formatter) {
-		formatter = new IntlMessageFormat(message, locale, undefined, {
+		formatter = new IntlMessageFormat(message, intlLocale(locale), undefined, {
 			ignoreTag: true
 		});
 		perLocale.set(message, formatter);
@@ -69,12 +70,17 @@ function walkAst(nodes: unknown[], info: ArgInfo): void {
 	}
 }
 
+// No `{`/`}` placeholders and no `''` escape: ICU would return the text unchanged (a lone `'` is
+// literal there), so skip compiling and caching a formatter for it.
+const ICU_SYNTAX_RE = /[{}]|''/;
+
 export function formatMessage(
 	locale: string,
 	message: string,
 	params: Record<string, unknown> | undefined,
 	context: { key: string }
 ): string {
+	if (!ICU_SYNTAX_RE.test(message)) return message;
 	try {
 		const formatter = getFormatter(locale, message);
 		const info = collectArgInfo(message, formatter);
@@ -84,8 +90,9 @@ export function formatMessage(
 			let missing: Record<string, unknown> | null = null;
 			for (const [name, kind] of info) {
 				if (params && params[name] !== undefined) continue;
-				warn(
+				warnOnce(
 					'missing-param',
+					`${locale}::${context.key}::${name}`,
 					`Missing param "${name}" for key "${context.key}" (locale "${locale}").`
 				);
 				if (!missing) missing = params ? { ...params } : {};
@@ -113,8 +120,9 @@ export function formatMessage(
 	} catch (err) {
 		const msg = (err as Error).message ?? '';
 		if (msg.startsWith('[svelte-i18n]')) throw err;
-		warn(
+		warnOnce(
 			'icu-error',
+			`${locale}::${context.key}`,
 			`Error formatting key "${context.key}" (locale "${locale}"): ${msg}`
 		);
 		return '';

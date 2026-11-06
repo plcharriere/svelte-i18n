@@ -85,7 +85,6 @@ beforeEach(() => {
 });
 
 // Prime the standard locales so loadChain doesn't try to call loaders.
-// Must run AFTER setCurrentConfig because the dict cache is keyed by config.
 function primeStandardDicts() {
 	primeDictionary('en', { hello: 'Hello' });
 	primeDictionary('fr', { hello: 'Bonjour' });
@@ -238,6 +237,7 @@ describe('createI18nHandle — path mode', () => {
 <a href="/brochure.pdf" download>pdf</a>
 <a href="/files/x.zip" download="x.zip">zip</a>
 <a href="/admin" rel="external noopener">admin</a>
+<a href="/kept" rel="no-external external-link">kept</a>
 <a href="/docs" title="download docs">docs</a>`;
 		const { transformedHtml } = await callHandle(event, html);
 		expect(transformedHtml).toContain(
@@ -247,7 +247,26 @@ describe('createI18nHandle — path mode', () => {
 		expect(transformedHtml).toContain('<a href="/brochure.pdf" download>');
 		expect(transformedHtml).toContain('<a href="/files/x.zip" download="x.zip">');
 		expect(transformedHtml).toContain('<a href="/admin" rel="external noopener">');
+		// Only the whole `external` token counts, as on the client.
+		expect(transformedHtml).toContain('href="/fr/kept" data-i18n-href="/kept"');
 		expect(transformedHtml).toContain('href="/fr/docs" data-i18n-href="/docs"');
+	});
+
+	it('only touches href/action attributes inside <a>/<form> tags', async () => {
+		setPathConfig();
+		const event = makeEvent('http://x/fr/about');
+		const html = `<p>text with href="/x" inside</p>
+<span data-href="/y"></span>
+<formula action="/z"></formula>
+<a\nhref="/multi-line">m</a>
+<form action="/f"><a href="/inner">i</a></form>`;
+		const { transformedHtml } = await callHandle(event, html);
+		expect(transformedHtml).toContain('<p>text with href="/x" inside</p>');
+		expect(transformedHtml).toContain('<span data-href="/y">');
+		expect(transformedHtml).toContain('<formula action="/z">');
+		expect(transformedHtml).toContain('<a\nhref="/fr/multi-line" data-i18n-href="/multi-line">');
+		expect(transformedHtml).toContain('<form action="/fr/f" data-i18n-action="/f">');
+		expect(transformedHtml).toContain('<a href="/fr/inner" data-i18n-href="/inner">');
 	});
 
 	it('does not rewrite anchors when the active locale is the default', async () => {
@@ -384,6 +403,30 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		});
 		// admin.* was not in the manifest → not shipped.
 		expect(dicts.fr.admin).toBeUndefined();
+	});
+
+	it('reuses the pruned result per route + locale until a dictionary changes', async () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {} } })
+		);
+		primeDictionary('en', { a: 'A', b: 'B' });
+		primeDictionary('fr', { a: 'A-fr', b: 'B-fr' });
+		const handleFn = createI18nHandle({ keyManifest: { routes: { '/': ['a'] } } });
+		const run = async () => {
+			const event = makeEvent('http://x/fr/', { routeId: '/' });
+			await handleFn({
+				event,
+				resolve: (() => new Response('')) as Parameters<typeof handleFn>[0]['resolve']
+			});
+			return (event.locals as { i18n: { dictionaries: Record<string, unknown> } }).i18n
+				.dictionaries;
+		};
+		const first = await run();
+		expect(await run()).toBe(first);
+		primeDictionary('fr', { a: 'A-fr v2', b: 'B-fr' });
+		const third = await run();
+		expect(third).not.toBe(first);
+		expect(third.fr).toEqual({ a: 'A-fr v2' });
 	});
 
 	it('ships the full dictionary when route is not in the manifest', async () => {
@@ -558,6 +601,29 @@ describe('createI18nHandle — redirects keep the active locale (path mode)', ()
 		expect(await data.json()).toEqual({ type: 'redirect', location: '/fr/login' });
 		const action = await run('http://x/fr/account', json({ type: 'redirect', status: 303, location: '/done' }), { action: true });
 		expect(await action.json()).toEqual({ type: 'redirect', status: 303, location: '/fr/done' });
+	});
+
+	it('localizes a redirect thrown by a later handle (sequence: i18n, auth guard)', async () => {
+		setup();
+		const { redirect } = await import('@sveltejs/kit');
+		const handle = createI18nHandle();
+		let thrown: unknown;
+		try {
+			await handle({
+				event: makeEvent('http://x/fr/account'),
+				resolve: (() => redirect(303, '/login')) as never
+			});
+		} catch (e) {
+			thrown = e;
+		}
+		expect(thrown).toMatchObject({ status: 303, location: '/fr/login' });
+		// Other errors pass through untouched.
+		const boom = new Error('boom');
+		await expect(
+			Promise.resolve(
+				handle({ event: makeEvent('http://x/fr/account'), resolve: (() => { throw boom; }) as never })
+			)
+		).rejects.toBe(boom);
 	});
 
 	it('passes ordinary data payloads through untouched', async () => {

@@ -69,10 +69,11 @@ export type I18nConfig<L extends LocalesMap = LocalesMap> = {
 	 */
 	syncTabs?: boolean;
 	/**
-	 * Emit dev diagnostics (missing keys, fallback-to-default, missing
-	 * params) via `console.warn`. Defaults to `true`. Set `false` for
-	 * configs where fallback is expected behavior (e.g. multi-tenant CMS
-	 * content). `strict: true` still throws regardless.
+	 * Emit diagnostics (missing keys, fallback-to-default, missing params…)
+	 * via `console.warn`. Defaults to `true`. Set `false` where fallback is
+	 * expected, e.g. content translated only in part on purpose. Each kind
+	 * is reported once per key, capped at 1,000 keys per process.
+	 * `strict: true` still throws regardless.
 	 */
 	warnings?: boolean;
 	/**
