@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
+import { normalizeConfig } from '../../src/lib/config.ts';
 import {
 	clearDictionaryCache,
 	getCachedDictionary,
@@ -127,7 +127,6 @@ describe('loadChain', () => {
 				'pt-BR': { parent: 'pt', load: loaders['pt-BR'] }
 			}
 		});
-		setCurrentConfig(config);
 		await loadChain('pt-BR', config);
 		expect(loaders['pt-BR']).toHaveBeenCalledTimes(1);
 		expect(loaders.pt).toHaveBeenCalledTimes(1);

@@ -6,7 +6,6 @@ import {
 	primeDictionary
 } from '../../src/lib/dictionary.ts';
 import { createI18nHandle } from '../../src/lib/hooks.ts';
-import { getServerLocale } from '../../src/lib/ssr-store.ts';
 
 function makeCookies(initial: Record<string, string> = {}): Cookies {
 	const store = new Map(Object.entries(initial));
@@ -504,78 +503,6 @@ describe('createI18nHandle — domain mode', () => {
 		const { response, resolveCalled } = await callHandle(event);
 		expect(resolveCalled).toBe(false);
 		expect(response.status).toBe(404);
-	});
-});
-
-describe('createI18nHandle — resolveConfig (per-request)', () => {
-	it('handle uses the resolved config and ignores the singleton', async () => {
-		// Singleton: en/it
-		setCurrentConfig(
-			normalizeConfig({
-				mode: 'path',
-				defaultLocale: 'en',
-				locales: { en: {}, it: {} }
-			})
-		);
-		// Per-request resolver returns a totally different config: en/fr
-		const tenant = normalizeConfig({
-			mode: 'path',
-			defaultLocale: 'en',
-			locales: { en: {}, fr: {} }
-		});
-
-		const handleFn = createI18nHandle({
-			resolveConfig: () => tenant
-		});
-
-		// Prime fr dict in the tenant's cache (must be done in the tenant scope).
-		const { runWithConfig } = await import('../../src/lib/hooks.ts');
-		expect(runWithConfig(tenant, () => getServerLocale(), 'de')).toBe('de');
-		runWithConfig(tenant, () => {
-			primeDictionary('en', { hello: 'Hello-tenant' });
-			primeDictionary('fr', { hello: 'Bonjour-tenant' });
-		});
-
-		const event = makeEvent('http://x/fr/about');
-		await handleFn({
-			event,
-			resolve: ((evt) =>
-				new Response('ok', {
-					status: 200
-				})) as Parameters<typeof handleFn>[0]['resolve']
-		});
-		const i18n = (
-			event.locals as unknown as {
-				i18n: { locale: string; dictionaries: Record<string, unknown> };
-			}
-		).i18n;
-		expect(i18n.locale).toBe('fr');
-		expect(i18n.dictionaries.fr).toEqual({ hello: 'Bonjour-tenant' });
-	});
-
-	it('resolveConfig may be async', async () => {
-		const tenant = normalizeConfig({
-			mode: 'path',
-			defaultLocale: 'en',
-			locales: { en: {} }
-		});
-		const { runWithConfig } = await import('../../src/lib/hooks.ts');
-		runWithConfig(tenant, () => {
-			primeDictionary('en', { hello: 'H' });
-		});
-		const handleFn = createI18nHandle({
-			resolveConfig: async () => {
-				await Promise.resolve();
-				return tenant;
-			}
-		});
-		const event = makeEvent('http://x/about');
-		await handleFn({
-			event,
-			resolve: ((evt) =>
-				new Response('ok', { status: 200 })) as Parameters<typeof handleFn>[0]['resolve']
-		});
-		expect((event.locals as { i18n: { locale: string } }).i18n.locale).toBe('en');
 	});
 });
 

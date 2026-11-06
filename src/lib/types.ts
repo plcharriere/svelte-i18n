@@ -105,18 +105,11 @@ export type SeoLinks = {
 	xDefault?: string;
 };
 
-/** The serializable half of a `ResolvedI18nConfig` (everything but the loaders). Multi-tenant pages
- *  ship it to the client so client-side APIs (`t()`, `setLocale()`, `getLocales()`…) resolve against
- *  the tenant's config instead of the process singleton — the AsyncLocalStorage scope only exists on
- *  the server, so without this the client would fall back to the app's own `createI18n()` config. */
-export type ClientI18nConfig = Omit<ResolvedI18nConfig, 'loaders'>;
-
 export type I18nPageData = {
 	locale: LocaleCode;
 	rtl?: boolean;
 	dictionaries?: Record<LocaleCode, Dictionary>;
 	seo?: SeoLinks;
-	clientConfig?: ClientI18nConfig;
 };
 
 declare const __typedParams: unique symbol;

@@ -210,11 +210,9 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 
 The locale helpers (`setLocale` and friends) are re-exported standalone from `@plcharriere/svelte-i18n` with loose `string` typing — use those if you don't need locale-code type-checking.
 
-Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest?, resolveConfig? })`, `runWithConfig(config, fn, locale?)`. See [Multi-tenant servers](#multi-tenant-servers).
+Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest? })`.
 
 Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n()` — see [Per-route scoping](#per-route-scoping).
-
-`createI18nReroute` accepts an optional `{ resolveConfig?: ({ url }) => config }` for the same multi-tenant case.
 
 ## Routing modes
 
@@ -305,66 +303,6 @@ That's it. Your existing `hooks.server.ts` stays exactly as it was — `createI1
 **Limitations:** member calls (`i18n.t('x')`) and renamed destructuring (`const { t: tr } = createI18n(…)`) aren't scanned; call the destructured `t`. Dynamic keys (`t(someVar)`) can't be discovered. Reference them as literals somewhere on the route — e.g. `t('errors.generic')` — to force them into the shipped set, or accept they'll resolve from the fallback chain instead.
 
 **Dev HMR:** edit a locale file and translations swap in place. No reload, no state loss. Start using a new key in a component and the page refetches its data, so the key shows up without a reload.
-
-## Multi-tenant servers
-
-When one SvelteKit process serves multiple sites — each with its own `locales`, `defaultLocale`, and translations — build a config per tenant with `normalizeConfig()` and pass `resolveConfig` to scope it per request.
-
-Keep the configs in a small registry module that both hooks can import. It must be browser-safe, because `hooks.ts` also runs in the browser. Fill it from the `init` server hook so it's ready before the first request:
-
-```ts
-// src/lib/tenants.ts — imported by both hooks; no server-only imports
-import type { ResolvedI18nConfig } from '@plcharriere/svelte-i18n';
-
-export const tenantConfigs = new Map<string, ResolvedI18nConfig>();
-```
-
-```ts
-// src/hooks.server.ts
-import { normalizeConfig } from '@plcharriere/svelte-i18n';
-import { createI18nHandle } from '@plcharriere/svelte-i18n/server';
-import { tenantConfigs } from '$lib/tenants';
-import { loadTenants } from '$lib/server/tenants';
-
-export const init = async () => {
-  for (const tenant of await loadTenants()) {
-    tenantConfigs.set(tenant.host, normalizeConfig(tenant.i18n));
-  }
-};
-
-export const handle = createI18nHandle({
-  resolveConfig: (event) => tenantConfigs.get(event.url.host) ?? FALLBACK_CONFIG
-});
-```
-
-```ts
-// src/hooks.ts — path mode only
-import { createI18nReroute } from '@plcharriere/svelte-i18n';
-import { tenantConfigs } from '$lib/tenants';
-
-export const reroute = createI18nReroute({
-  resolveConfig: ({ url }) => tenantConfigs.get(url.host)
-});
-```
-
-- **Handle:** wraps each request in an AsyncLocalStorage scope, so concurrent requests can't see each other's config. The resolver may be async.
-- **Reroute:** runs *before* the handle, so it needs its own lookup. It's only called on the server. In the browser the library uses the config the current page shipped. Returning `undefined` falls back to the `createI18n()` singleton. On SvelteKit ≥ 2.18 the resolver may also return a promise (async `reroute`), e.g. to load a tenant on first sight.
-- **Browser:** tenant pages ship their config (minus the loaders) as `clientConfig` in `locals.i18n`, so client-side `t()`, `setLocale()` and `getLocales()` resolve against the tenant.
-- **Caches:** the dictionary cache is keyed by the config object via `WeakMap`, so dropping a tenant from your registry makes its dictionaries GC-eligible. Compiled ICU formatters live in a shared bounded LRU cache (5,000 entries).
-
-For non-handle SSR work (background jobs, scheduled renders), `runWithConfig` enters a scope manually. It doesn't load dictionaries, so load the locale's chain first:
-
-```ts
-import { loadChain, t } from '@plcharriere/svelte-i18n';
-import { runWithConfig } from '@plcharriere/svelte-i18n/server';
-
-await loadChain('fr', tenantConfig);
-const subject = runWithConfig(tenantConfig, () => t('email.subject'), 'fr');
-// t(), getSeoLinks(), getCurrentLocale() all see tenantConfig (and 'fr') in there.
-// The locale argument defaults to the config's defaultLocale.
-```
-
-`createI18n()` writes the process-wide fallback config. A server that only serves tenants can skip it, as long as every resolver returns a tenant config. Use the untyped `t` export there, since the typed bundle comes from `createI18n()`.
 
 ## Gotcha: reactivity
 

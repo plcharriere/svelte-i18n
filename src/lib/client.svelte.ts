@@ -9,7 +9,7 @@ import {
 	LOCALIZED_ACTION_ATTR,
 	LOCALIZED_HREF_ATTR
 } from './path-locale.ts';
-import { hasLocale, peekCurrentConfig, setClientTenantConfig } from './config.ts';
+import { hasLocale, peekCurrentConfig } from './config.ts';
 import { isInterceptionSuspended } from './intercept.ts';
 import { bumpTranslationRevision } from './t.svelte.ts';
 import type { BeforeNavigate } from '@sveltejs/kit';
@@ -76,16 +76,12 @@ export function setupI18n(
 	if (typeof window === 'undefined') return;
 
 	const initial = read();
-	// Adopt the tenant config BEFORE priming, so the dictionaries land in the tenant config's cache
-	// (the dictionary cache is keyed by the active config object). Cleared when a page ships none.
-	setClientTenantConfig(initial.clientConfig);
 	if (code === undefined) code = initial.locale;
 	primeChain(initial);
 
 	const data = $derived(read());
 
 	$effect.pre(() => {
-		setClientTenantConfig(data.clientConfig);
 		primeChain(data);
 		if (code !== data.locale) code = data.locale;
 	});

@@ -64,35 +64,4 @@ describe('ssr-store (injected storage)', () => {
 		expect(getServerLocale()).toBeUndefined();
 	});
 
-	it('getServerConfig returns undefined with the default no-op storage', async () => {
-		const { getServerConfig } = await import('../../src/lib/ssr-store.ts');
-		expect(getServerConfig()).toBeUndefined();
-	});
-
-	it('getServerConfig reads through the injected storage', async () => {
-		const { getServerConfig, setStorage } = await import(
-			'../../src/lib/ssr-store.ts'
-		);
-		const { normalizeConfig } = await import('../../src/lib/config.ts');
-		const config = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {} }
-		});
-		setStorage({
-			run: (_state, fn) => fn(),
-			getStore: () => ({ locale: 'en', config })
-		});
-		expect(getServerConfig()).toBe(config);
-	});
-
-	it('getServerConfig returns undefined when scope has no config', async () => {
-		const { getServerConfig, setStorage } = await import(
-			'../../src/lib/ssr-store.ts'
-		);
-		setStorage({
-			run: (_state, fn) => fn(),
-			getStore: () => ({ locale: 'en' })
-		});
-		expect(getServerConfig()).toBeUndefined();
-	});
 });

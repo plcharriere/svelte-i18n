@@ -1,17 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { fallbackChain, normalizeConfig } from '../../src/lib/config.ts';
-import { setStorage, type RequestI18nState } from '../../src/lib/ssr-store.ts';
-
-beforeAll(() => {
-	// Install an ALS-backed storage so runWithI18n actually scopes state.
-	// Mirrors what hooks.ts does at module load on the server.
-	const als = new AsyncLocalStorage<RequestI18nState>();
-	setStorage({
-		run: (state, fn) => als.run(state, fn),
-		getStore: () => als.getStore()
-	});
-});
 
 describe('normalizeConfig — defaults', () => {
 	it('applies all documented defaults when only locales is given', () => {
@@ -158,49 +146,5 @@ describe('fallbackChain', () => {
 			locales: { en: {}, 'en-GB': { parent: 'en' } }
 		});
 		expect(fallbackChain('en-GB', resolved)).toEqual(['en-GB', 'en']);
-	});
-});
-
-describe('getCurrentConfig — ALS vs singleton precedence', () => {
-	it('returns the ALS-scoped config when one is active, ignoring the singleton', async () => {
-		const { setCurrentConfig, getCurrentConfig, peekCurrentConfig } =
-			await import('../../src/lib/config.ts');
-		const { runWithI18n } = await import('../../src/lib/ssr-store.ts');
-
-		const singleton = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {}, fr: {} }
-		});
-		const scoped = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {}, es: {} }
-		});
-		setCurrentConfig(singleton);
-
-		runWithI18n({ locale: 'es', config: scoped }, () => {
-			expect(getCurrentConfig()).toBe(scoped);
-			expect(peekCurrentConfig()).toBe(scoped);
-		});
-
-		// Outside the scope, the singleton wins again.
-		expect(getCurrentConfig()).toBe(singleton);
-		expect(peekCurrentConfig()).toBe(singleton);
-	});
-
-	it('falls back to singleton when ALS scope has no config field', async () => {
-		const { setCurrentConfig, getCurrentConfig } = await import(
-			'../../src/lib/config.ts'
-		);
-		const { runWithI18n } = await import('../../src/lib/ssr-store.ts');
-
-		const singleton = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {} }
-		});
-		setCurrentConfig(singleton);
-
-		runWithI18n({ locale: 'en' }, () => {
-			expect(getCurrentConfig()).toBe(singleton);
-		});
 	});
 });

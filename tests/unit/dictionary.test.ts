@@ -138,54 +138,6 @@ describe('primeDictionary / getCachedDictionary', () => {
 	});
 });
 
-describe('per-config dict cache isolation', () => {
-	it('two configs hold independent caches keyed by the config object', async () => {
-		const { runWithConfig } = await import('../../src/lib/hooks.ts');
-
-		const configA = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {}, fr: {} }
-		});
-		const configB = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {}, de: {} }
-		});
-
-		runWithConfig(configA, () => {
-			primeDictionary('en', { greet: 'Hello-A' });
-		});
-		runWithConfig(configB, () => {
-			primeDictionary('en', { greet: 'Hello-B' });
-		});
-
-		runWithConfig(configA, () => {
-			expect(getCachedDictionary('en')).toEqual({ greet: 'Hello-A' });
-		});
-		runWithConfig(configB, () => {
-			expect(getCachedDictionary('en')).toEqual({ greet: 'Hello-B' });
-		});
-	});
-
-	it('resolveMessage reads from the active config cache', async () => {
-		const { runWithConfig } = await import('../../src/lib/hooks.ts');
-
-		const configA = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {} }
-		});
-		const configB = normalizeConfig({
-			defaultLocale: 'en',
-			locales: { en: {} }
-		});
-
-		runWithConfig(configA, () => primeDictionary('en', { msg: 'A' }));
-		runWithConfig(configB, () => primeDictionary('en', { msg: 'B' }));
-
-		expect(resolveMessage('msg', 'en', configA)?.message).toBe('A');
-		expect(resolveMessage('msg', 'en', configB)?.message).toBe('B');
-	});
-});
-
 describe('resolveMessage diagnostics', () => {
 	it('does not report a parent inheritance as fallback-to-default (en-GB -> en)', () => {
 		const strict = normalizeConfig({

@@ -1,8 +1,7 @@
-import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
+import type { LocaleCode } from './types.ts';
 
 export type RequestI18nState = {
 	locale: LocaleCode;
-	config?: ResolvedI18nConfig;
 };
 
 type Storage = {
@@ -25,8 +24,4 @@ export function runWithI18n<T>(state: RequestI18nState, fn: () => T): T {
 
 export function getServerLocale(): LocaleCode | undefined {
 	return storage.getStore()?.locale;
-}
-
-export function getServerConfig(): ResolvedI18nConfig | undefined {
-	return storage.getStore()?.config;
 }
