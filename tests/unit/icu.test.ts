@@ -50,10 +50,26 @@ describe('formatMessage', () => {
 		expect(formatMessage('en', msg, {}, ctx('c'))).toBe('0 items');
 	});
 
-	it('missing select param falls back to the first option', () => {
+	it('missing select param takes the other branch', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const msg = '{g, select, male {He} female {She} other {They}}';
-		expect(formatMessage('en', msg, {}, ctx('p'))).toBe('He');
+		expect(formatMessage('en', msg, {}, ctx('p'))).toBe('They');
+	});
+
+	it('missing date/time params render empty, keeping the rest of the message', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(formatMessage('en', 'Due {d, date, short} at {d, time, short}!', {}, ctx('due'))).toBe(
+			'Due  at !'
+		);
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn.mock.calls[0][0]).toContain('missing-param');
+		// Nested in a plural branch, next to a param that is present.
+		const nested = '{n, plural, one {# on {d, date}} other {# on {d, date}}}';
+		expect(formatMessage('en', nested, { n: 2 }, ctx('nested'))).toBe('2 on ');
+		// The recompiled fallback doesn't leak into calls that pass the date.
+		expect(
+			formatMessage('en', 'Due {d, date, short} at {d, time, short}!', { d: new Date(2026, 0, 5) }, ctx('due'))
+		).toMatch(/^Due 1\/5\/26 at \d/);
 	});
 
 	it('missing plain variable resolves to empty string', () => {

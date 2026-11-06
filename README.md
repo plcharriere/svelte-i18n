@@ -87,7 +87,7 @@ export const {
 });
 ```
 
-`createI18n()` returns the typed locale bundle: `t` (typed against your schema), and `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `isLoadingLocale`, `getLoadingLocale` — all typed against the locale codes you configured. `getSeoLinks` is schema-agnostic and imported directly from the package.
+`createI18n()` returns the typed locale bundle: `t` and `translator` (typed against your schema), and `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `localizeHref`, `isLoadingLocale`, `getLoadingLocale` — all typed against the locale codes you configured. `getSeoLinks` is schema-agnostic and imported directly from the package.
 
 Each helper is also re-exported from `@plcharriere/svelte-i18n` directly with loose `string` typing — handy if you don't need strict type-checking on locale codes:
 
@@ -196,8 +196,10 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 
 | Export | Purpose |
 | --- | --- |
-| `createI18n(config)` | Setup. Returns the typed bundle (`t`, `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `isLoadingLocale`, `getLoadingLocale`). |
+| `createI18n(config)` | Setup. Returns the typed bundle (`t`, `translator`, `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `localizeHref`, `isLoadingLocale`, `getLoadingLocale`). |
 | `t(key, params?)` | Typed translator. |
+| `translator(data)` | A `t()` for universal loads (`+page.ts`, `+layout.ts`): `const t = translator(await parent())`. See [Universal loads](#universal-loads). |
+| `localizeHref(href, locale?)` | The URL of an app path in a locale (default: the active one): `/fr/about` in path mode, `/about?lang=fr` in cookie mode, `//example.fr/about` in domain mode. For `goto()`, `window.open()`, links outside the markup. |
 | `setLocale(code)` | Switch locale, per-mode side effects. |
 | `getCurrentLocale()` | Active locale metadata. |
 | `getDefaultLocale()` | Default locale metadata (the one configured via `defaultLocale`). |
@@ -207,6 +209,8 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 | `getSeoLinks({ url?, locale? })` | Canonical / alternates / xDefault. On by default; pass `seo: false` in `createI18n` to disable. |
 | `<I18n />` | Mount once in root layout. |
 | `schema()` / `typed<T>()` | Locale-file authoring. |
+| `loadDictionary(code)` / `loadChain(code)` | Advanced: load a locale's dictionary (or its whole fallback chain) into the cache ahead of time. |
+| `getCachedDictionary(code)` / `primeDictionary(code, dict)` | Advanced: read or seed the dictionary cache, e.g. in tests. |
 
 The locale helpers (`setLocale` and friends) are re-exported standalone from `@plcharriere/svelte-i18n` with loose `string` typing — use those if you don't need locale-code type-checking.
 
@@ -224,12 +228,12 @@ The locale is the first URL segment: `/en/about`, `/fr/about`. The default langu
 
 - **Best for:** SEO-critical sites — each translation has a distinct, crawlable URL.
 - **Switching:** `setLocale('fr')` client-navigates to the equivalent `/fr/...` URL, no full reload.
-- **Internal links:** write `<a href="/about">` as-is. The library rewrites unprefixed internal `<a>` hrefs and `<form action>`s to carry the active locale — both in the SSR HTML (so crawlers, hover previews, copy-link, and middle-click see `/fr/about`) and in the DOM after a client-side switch. Default-locale pages stay unprefixed. Rewritten elements get a `data-i18n-href` / `data-i18n-action` attribute holding the original value.
+- **Internal links:** write `<a href="/about">` as-is. The library rewrites unprefixed internal `<a>` hrefs and `<form action>`s to carry the active locale — in the SSR HTML, and in the DOM after a client-side switch and as links are rendered or updated (`{#if}` blocks, lists, reactive hrefs). So crawlers, hover previews, copy-link, middle-click and SvelteKit's preloading all see `/fr/about`, and a click keeps its `data-sveltekit-*` options. Default-locale pages stay unprefixed. Rewritten elements get a `data-i18n-href` / `data-i18n-action` attribute holding the original value.
   - Links that already name a locale (`<a href="/es/about">` in a language switcher) are left alone.
   - So are anchors with `download` or `rel="external"`: they point at static files or other apps, which no locale prefix serves.
   - Other tags (`<link>`, `<area>`…) are never touched.
 - **Redirects:** `redirect(303, '/login')` from a load, action or endpoint on `/fr/account` lands on `/fr/login`. This covers page responses as well as the JSON redirects SvelteKit sends for client navigations and enhanced forms. Redirects to other origins, or to a path that already names a locale, are kept as-is.
-- **Programmatic `goto('/x')`:** it's re-issued as `goto('/fr/x')`, but without your options (`replaceState`, `noScroll`, `keepFocus`, `state`). SvelteKit doesn't expose those to `beforeNavigate`, and other `beforeNavigate` callbacks see both navigations. Pass an already-localized URL when the options matter.
+- **Programmatic `goto('/x')`:** it's re-issued as `goto('/fr/x')`, but without your options (`replaceState`, `noScroll`, `keepFocus`, `state`). SvelteKit doesn't expose those to `beforeNavigate`, and other `beforeNavigate` callbacks see both navigations. When the options matter, localize the URL yourself: `goto(localizeHref('/x'), { replaceState: true })`.
 - **Locale roots** are `/fr`, not `/fr/`, matching SvelteKit's default `trailingSlash: 'never'`. On a site using `trailingSlash = 'always'`, SSR links to `/fr` get one 308 to `/fr/`. SEO links built for a request to `/fr/` keep the slash.
 - **Back/forward** follows the history entry: going back from `/fr/cart` to `/cart` lands on the default-locale page.
 - **Default-locale prefix (`/en/...` when default is `en`):** controlled by `defaultLocalePath`:
@@ -299,14 +303,35 @@ That's it. Your existing `hooks.server.ts` stays exactly as it was — `createI1
 
 **Keep the layout load navigation-aware:** each route's keys reach the browser through the root `+layout.server.ts` load, which SvelteKit only re-runs on client navigation if it reads something that changed. `getSeoLinks({ url })` reads `url` (even with `seo: false`), so the load above re-runs. A load that only returns `locals.i18n` must touch `url` itself (`url.pathname;`). Otherwise the browser keeps the first route's keys.
 
-**What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()`, `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `$lib` and every `kit.alias` entry. Calls are `t('key')`, `t("key")`, ``t(`key`)`` (no `${}`), and calls through an import alias (`import { t as tr }`). Load files aren't scanned. Server loads (`+page.server.ts`…) translate against the full dictionary on the server.
+**What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, their universal loads (`+page.ts`, `+layout.ts`), plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()`, `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `$lib` and every `kit.alias` entry. Server loads (`+page.server.ts`…) aren't scanned: they translate against the full dictionary on the server.
 
-**Limitations:**
-- Member calls (`i18n.t('x')`) and renamed destructuring (`const { t: tr } = createI18n(…)`) aren't scanned. Call the destructured `t`.
-- Dynamic keys (`t(someVar)`) can't be discovered. Pruning removes them from every locale's dictionary, so they render on the server and then come out blank after hydration (strict mode throws). Reference them as literals somewhere on the route or its layouts, e.g. `t('errors.notFound')`, so they're shipped.
-- Don't call `t()` in universal loads (`+page.ts`, `+layout.ts`). SvelteKit re-runs them in the browser during hydration, and on client navigation, before `<I18n />` has the new page's dictionaries, so they'd return `''` or the previous page's text. Return keys and params from the load and translate in the component, or translate in a server load.
+Calls are found through `t`, an import alias (`import { t as tr }`), a renamed destructuring (`const { t: tr } = createI18n(…)`), a member call (`i18n.t(…)`) and a `translator()` (`const t = translator(…)`). What ships depends on the key:
+
+| Call | Ships |
+| --- | --- |
+| `t('cart.title')`, `t("…")`, ``t(`…`)`` | that key |
+| ``t(`errors.${code}`)``, `t('errors.' + code)` | every key under `errors.` |
+| `t(key)`, `t(ok ? 'a' : 'b')` | full dictionaries for every route that renders it, with a build warning pointing at the call |
+
+A key the scanner can't read never goes missing in the browser: its routes just aren't pruned. Prefer literals or a static prefix to keep them small.
 
 **Dev HMR:** edit a locale file and translations swap in place. No reload, no state loss. Start using a new key in a component and the page refetches its data, so the key shows up without a reload.
+
+## Universal loads
+
+Universal loads (`+page.ts`, `+layout.ts`) run in the browser before `<I18n />` has the new page's locale and dictionaries, so the global `t()` would answer with the previous page's text. Translate them through `translator()`, bound to the page's i18n data:
+
+```ts
+// src/routes/cart/+page.ts
+import { translator } from '../../i18n';
+
+export const load = async ({ parent }) => {
+  const t = translator(await parent());
+  return { heading: t('cart.title') };
+};
+```
+
+In the root `+layout.ts`, pass its `data` instead: `translator(data)`. A locale switch re-runs the load (new URL, or invalidation in cookie mode), so the result stays current. Server loads can call `t()` directly.
 
 ## Gotcha: reactivity
 

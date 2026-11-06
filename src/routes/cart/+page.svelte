@@ -3,6 +3,8 @@
 	import { pageTitle } from '../../page-title';
 	import { t } from '../../i18n';
 
+	let { data } = $props();
+
 	let itemsCount = $state(1);
 	let discountCount = $state(0);
 	let gender = $state<'male' | 'female' | 'other'>('female');
@@ -12,7 +14,8 @@
 	<title>{pageTitle(t('cart.title'))}</title>
 </svelte:head>
 
-<h1>{t('cart.title')}</h1>
+<!-- Translated in +page.ts by translator(): see there. -->
+<h1>{data.heading}</h1>
 <p class="muted">{t('cart.subtitle')}</p>
 
 <LocaleSwitcher />

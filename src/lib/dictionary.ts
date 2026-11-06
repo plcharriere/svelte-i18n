@@ -119,19 +119,19 @@ function readPath(dict: Dictionary | undefined, path: string[]): string | undefi
 
 const language = (code: LocaleCode) => code.split(/[-_]/)[0].toLowerCase();
 
-function lookup(
+/** The first dictionary along `chain` that has `key`, read through `dictionary(code)`. */
+function findEntry(
 	key: string,
 	locale: LocaleCode,
+	chain: LocaleCode[],
+	dictionary: (code: LocaleCode) => Dictionary | undefined,
 	config: ResolvedI18nConfig
 ): MessageEntry | undefined {
-	const view = getView(locale, config);
-	const hit = view.entries.get(key);
-	if (hit) return hit;
 	const path = key.split('.');
-	for (const owner of view.chain) {
-		const message = readPath(cache.get(owner), path);
+	for (const owner of chain) {
+		const message = readPath(dictionary(owner), path);
 		if (message === undefined) continue;
-		const entry: MessageEntry = {
+		return {
 			locale: owner,
 			message,
 			formatLocale: language(owner) === language(locale) ? locale : owner,
@@ -141,10 +141,23 @@ function lookup(
 				owner === config.defaultLocale &&
 				!isInParentChain(locale, config.defaultLocale, config)
 		};
-		view.entries.set(key, entry);
-		return entry;
 	}
 	return undefined;
+}
+
+const fromCache = (code: LocaleCode) => cache.get(code);
+
+function lookup(
+	key: string,
+	locale: LocaleCode,
+	config: ResolvedI18nConfig
+): MessageEntry | undefined {
+	const view = getView(locale, config);
+	const hit = view.entries.get(key);
+	if (hit) return hit;
+	const entry = findEntry(key, locale, view.chain, fromCache, config);
+	if (entry) view.entries.set(key, entry);
+	return entry;
 }
 
 /**
@@ -158,7 +171,31 @@ export function resolveMessage(
 	quiet = false
 ): MessageEntry | undefined {
 	const entry = lookup(key, locale, config);
-	if (quiet) return entry;
+	return quiet ? entry : report(entry, key, locale, config);
+}
+
+/**
+ * `resolveMessage` against a page's own dictionaries (its `I18nPageData`) instead of the shared
+ * cache, which in the browser may still hold the previous page's (see `translator()`).
+ */
+export function resolveMessageIn(
+	dictionaries: Record<LocaleCode, Dictionary>,
+	key: string,
+	locale: LocaleCode,
+	config: ResolvedI18nConfig
+): MessageEntry | undefined {
+	const read = (code: LocaleCode) =>
+		Object.hasOwn(dictionaries, code) ? dictionaries[code] : undefined;
+	const entry = findEntry(key, locale, fallbackChain(locale, config), read, config);
+	return report(entry, key, locale, config);
+}
+
+function report(
+	entry: MessageEntry | undefined,
+	key: string,
+	locale: LocaleCode,
+	config: ResolvedI18nConfig
+): MessageEntry | undefined {
 	if (!entry) {
 		warnOnce(
 			'missing-key',

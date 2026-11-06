@@ -180,7 +180,8 @@ Requirements for path mode:
 - The canonical public route for the default language may be the unprefixed route.
 - Router integration should support browsing the default language through `/`-based routes without requiring the `/en` prefix.
 - Unsupported language-like prefixes must produce a not found response. The library must not silently strip or remap an unknown prefix, because doing so would mask broken links and produce two URLs (`/xx/about` and `/about`) for the same content.
-- For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML and again in the DOM after a client-side switch. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone.
+- For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML, and in the DOM after a client-side switch and whenever links are rendered or updated after hydration, so that a click keeps its `data-sveltekit-*` options and hover, copy-link and preloading see the localized URL. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone.
+- An unprefixed client navigation that no link covered (`goto('/x')`) must be re-issued in the active locale. The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves and keep their `goto()` options.
 - Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle.
 - A locale root must be built without a trailing slash (`/fr`), matching SvelteKit's default `trailingSlash`.
 
@@ -344,8 +345,7 @@ The library must provide a translation function named `t`.
 - The same placeholder may appear multiple times in a single translation string.
 - If a translation key cannot be resolved after fallback, `t()` must return an empty string.
 - Missing translation keys must produce a backend warning.
-- If a required param is missing during message resolution, the library must use `0` or the first available ICU option, depending on the expression being resolved.
-- If a plain ICU variable is missing during message resolution, the library must resolve it to an empty string.
+- If a param is missing during message resolution, the library must substitute a neutral value and still render the rest of the message: `0` for number and plural arguments, the `other` branch for a select, and an empty string for plain variables, dates and times.
 - Missing params must produce a backend warning.
 
 ### API Examples
@@ -498,6 +498,8 @@ The library must expose utilities for reading and changing the active locale.
 - In `domain` mode, if the target locale has no configured domain, `setLocale(code)` must do nothing.
 - `getCurrentLocale()` must return the current locale definition for the active locale.
 - `getLocales()` must return all configured locales together with their definitions.
+- `localizeHref(href, locale?)` must return the URL of a root-relative app path in the given locale (default: the active one): prefixed in `path` mode (replacing any locale prefix), with `?lang=` in `cookie` mode and on the locale's own domain in `domain` mode when the locale isn't the active one. Other hrefs must be returned unchanged.
+- `translator(data)` must return a `t()` bound to a page's i18n data (its locale and delivered dictionaries), for universal loads, which run in the browser before `<I18n />` adopts the new page's data.
 
 ### API Shape Example
 
@@ -785,6 +787,7 @@ The library must support typed translation authoring through `schema()` and `typ
 - Typed message params should be derived from the combined param usage across all locales for the same translation key.
 - If multiple locales define different params for the same translation key, the resulting `t()` param type must include all of those params.
 - This combined param type may therefore require params that are only used by some locales.
+- When the key is a union (`t(ok ? 'a' : 'b')`), params must be required if any of the keys is typed, with the params of all of them.
 
 ### Schema Registration
 
@@ -1003,14 +1006,15 @@ The library may ship, on each request, only the translation keys statically refe
 ### Requirements
 
 - The library must expose a Vite plugin via the `./vite` subpath export.
-- The plugin must statically scan each SvelteKit route — `+page.svelte` plus its transitive imports and layouts — for literal `t('...')` calls at build/dev time.
+- The plugin must statically scan each SvelteKit route — `+page.svelte`, its layouts and error boundaries, their universal loads, and their transitive imports — for `t()` calls at build/dev time, including member calls (`i18n.t('...')`), import aliases and renamed destructuring, and calls through a `translator()`.
 - The plugin must produce a per-route manifest keyed by `event.route.id`, mapping each route to the set of dotted keys referenced from that route's component tree.
 - Installing the plugin must not require additional wiring in `hooks.server.ts`. The consumer's `createI18nHandle()` call with no arguments must automatically pick up the manifest.
 - Consumers must be able to override or supply their own manifest by passing `keyManifest` to `createI18nHandle()`.
 - When a manifest is available, the server handle must prune `event.locals.i18n.dictionaries` to only the keys the active route statically references.
 - Pruning must be fallback-aware: each locale in the fallback chain must ship only the keys its descendant locale is missing. When the active locale is complete for a route, its ancestor locales must ship as empty subsets.
 - Unknown routes — those not present in the manifest (for example, 404 error pages) — must ship the full dictionaries. The library must never refuse to render a route because its keys were not enumerated at build time.
-- Only literal-string first arguments to `t()` are discoverable. Dynamic keys (`t(someVar)`) are invisible to the scanner; the library must not error on their presence, but such keys may not appear in the shipped subset.
+- A literal first argument ships that key. A template literal or concatenation with a static head (`` t(`errors.${code}`) ``, `t('errors.' + code)`) ships every key under that prefix, recorded in the manifest as `errors.*`.
+- A key the scanner can't read (`t(someVar)`) must never be pruned away silently: routes that render such a call must ship full dictionaries (manifest entry `*`), and the plugin must warn once per call with its file and line. Calls in comments, function declarations, and calls to a `t` the file doesn't import or destructure must not count.
 
 ### Consumer Setup Example
 

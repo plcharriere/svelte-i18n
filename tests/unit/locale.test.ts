@@ -20,6 +20,7 @@ import {
 	getCurrentLocale,
 	getDefaultLocale,
 	getLocales,
+	localizeHref,
 	setLocale
 } from '../../src/lib/locale.ts';
 
@@ -170,5 +171,56 @@ describe('setLocale() — overlapping path-mode switches', () => {
 		expect(client.setActiveCode).toHaveBeenCalledTimes(1);
 		expect(isLoadingLocale()).toBe(false);
 		vi.unstubAllGlobals();
+	});
+});
+
+describe('localizeHref()', () => {
+	const use = (mode: 'path' | 'cookie' | 'domain', active: string | undefined) => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode,
+				defaultLocale: 'en',
+				locales: {
+					en: { domains: ['example.com'] },
+					fr: { domains: ['example.fr'] },
+					'fr-CA': { parent: 'fr' }
+				}
+			})
+		);
+		setClientLocaleAccessor(() => active);
+	};
+
+	it('path mode: prefixes for the active or given locale, replacing any prefix', () => {
+		use('path', 'fr');
+		expect(localizeHref('/cart?x=1#h')).toBe('/fr/cart?x=1#h');
+		expect(localizeHref('/')).toBe('/fr');
+		expect(localizeHref('/cart', 'en')).toBe('/cart');
+		expect(localizeHref('/fr/cart', 'fr-CA')).toBe('/fr-CA/cart');
+		use('path', 'en');
+		expect(localizeHref('/fr/cart')).toBe('/cart');
+	});
+
+	it('cookie mode: adds ?lang= for another locale only', () => {
+		use('cookie', 'fr');
+		expect(localizeHref('/cart?x=1#h')).toBe('/cart?x=1#h');
+		expect(localizeHref('/cart?x=1&lang=de#h', 'en')).toBe('/cart?x=1&lang=en#h');
+	});
+
+	it("domain mode: links to the locale's own domain", () => {
+		use('domain', 'en');
+		expect(localizeHref('/cart')).toBe('/cart');
+		expect(localizeHref('/cart?x=1', 'fr')).toBe('//example.fr/cart?x=1');
+		// fr-CA only inherits fr's domain, which belongs to fr: no URL of its own.
+		expect(localizeHref('/cart', 'fr-CA')).toBe('/cart');
+	});
+
+	it('leaves other hrefs alone and warns on unknown locales', () => {
+		use('path', 'fr');
+		for (const href of ['https://x.com/a', '//cdn.x.com/a', 'about', '#top', 'mailto:a@b.c']) {
+			expect(localizeHref(href)).toBe(href);
+		}
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(localizeHref('/cart', 'de')).toBe('/cart');
+		expect(warn.mock.calls[0][0]).toContain('unknown-locale');
 	});
 });

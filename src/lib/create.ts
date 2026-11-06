@@ -7,11 +7,14 @@ import {
 	setLocale as rawSetLocale,
 	getCurrentLocale as rawGetCurrentLocale,
 	getDefaultLocale as rawGetDefaultLocale,
-	getLocales as rawGetLocales
+	getLocales as rawGetLocales,
+	localizeHref as rawLocalizeHref
 } from './locale.ts';
 import { t as rawT } from './t.svelte.ts';
+import { translator as rawTranslator } from './translator.ts';
 import type {
 	I18nConfig,
+	I18nPageData,
 	LocaleInfo,
 	LocalesMap,
 	SchemaFromLocales,
@@ -32,10 +35,13 @@ export type TypedT<S = undefined> = <K extends TypedKey<S>>(
 
 export type I18nInstance<L extends LocalesMap> = {
 	t: TypedT<SchemaFromLocales<L>>;
+	/** A typed `t()` for universal loads, bound to the page's i18n data (see `translator`). */
+	translator: (data: { i18n?: I18nPageData }) => TypedT<SchemaFromLocales<L>>;
 	setLocale: (code: LocaleCodeOf<L>) => Promise<void>;
 	getCurrentLocale: () => TypedLocaleInfo<L>;
 	getDefaultLocale: () => TypedLocaleInfo<L>;
 	getLocales: () => TypedLocaleInfo<L>[];
+	localizeHref: (href: string, locale?: LocaleCodeOf<L>) => string;
 	isLoadingLocale: (code?: LocaleCodeOf<L>) => boolean;
 	getLoadingLocale: () => LocaleCodeOf<L> | undefined;
 };
@@ -47,10 +53,12 @@ export function createI18n<L extends LocalesMap>(
 	setCurrentConfig(resolved);
 	return {
 		t: rawT,
+		translator: rawTranslator,
 		setLocale: rawSetLocale,
 		getCurrentLocale: rawGetCurrentLocale,
 		getDefaultLocale: rawGetDefaultLocale,
 		getLocales: rawGetLocales,
+		localizeHref: rawLocalizeHref,
 		isLoadingLocale: rawIsLoadingLocale,
 		getLoadingLocale: rawGetLoadingLocale
 	} as I18nInstance<L>;

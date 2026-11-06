@@ -150,3 +150,33 @@ describe('pruneDicts (fallback-aware)', () => {
 		expect(out.en).toEqual({ cart: { title: 'Cart' } });
 	});
 });
+
+describe('pruneDicts manifest patterns', () => {
+	const dicts = {
+		'en-GB': { errors: { http_404: 'Not found (GB)' }, nav: { home: 'Home' } },
+		en: {
+			errors: { http_404: 'Not found', http_500: 'Oops', other: 'Other' },
+			nav: { home: 'Home', cart: 'Cart' }
+		}
+	};
+
+	it('expands a prefix to every key under it, across the chain', () => {
+		const out = pruneDicts(['en-GB', 'en'], dicts, ['errors.http_*', 'nav.home']);
+		expect(out['en-GB']).toEqual({ errors: { http_404: 'Not found (GB)' }, nav: { home: 'Home' } });
+		// en fills only what en-GB lacks under the prefix.
+		expect(out.en).toEqual({ errors: { http_500: 'Oops' } });
+	});
+
+	it('ships everything for `*` (a route with a dynamic key)', () => {
+		expect(pruneDicts(['en-GB', 'en'], dicts, ['*'])).toBe(dicts);
+	});
+
+	it('never reads inherited properties', () => {
+		const dict = { a: { b: 'x' } };
+		expect(pickKeys(dict, ['constructor', 'a.toString', '__proto__.polluted', 'a.b'])).toEqual({
+			a: { b: 'x' }
+		});
+		expect(hasKey(dict, 'constructor')).toBe(false);
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+	});
+});

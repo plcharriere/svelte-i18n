@@ -9,7 +9,7 @@ vi.mock('$app/navigation', () => ({
 import {
 	localizedNavigationTarget,
 	rewriteAnchor
-} from '../../src/lib/client.svelte.ts';
+} from '../../src/lib/client-links.ts';
 import { normalizeConfig } from '../../src/lib/config.ts';
 
 const config = normalizeConfig({

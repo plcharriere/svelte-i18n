@@ -4,46 +4,64 @@ import { getCurrentConfig, hasLocale } from './config.ts';
 import { setActiveCode } from './client.svelte.ts';
 import { suspendInterception } from './intercept.ts';
 import { setLoadingLocale } from './loading.svelte.ts';
-import { extractPathLocale, localizePath } from './path-locale.ts';
+import { extractPathLocale, localizePath, splitHref } from './path-locale.ts';
 import { domainForLocale } from './resolver.ts';
 import { getActiveLocale } from './active-locale.ts';
 import { warn } from './warnings.ts';
-import type { LocaleCode, LocaleInfo } from './types.ts';
+import type { LocaleCode, LocaleInfo, ResolvedLocaleDefinition } from './types.ts';
+
+function toInfo({ code, label, nativeLabel, rtl }: ResolvedLocaleDefinition): LocaleInfo {
+	return { code, label, nativeLabel, rtl };
+}
 
 export function getCurrentLocale(): LocaleInfo {
 	const config = getCurrentConfig();
 	const active = getActiveLocale();
-	const def = config.locales[hasLocale(config, active) ? active : config.defaultLocale];
-	return {
-		code: def.code,
-		label: def.label,
-		nativeLabel: def.nativeLabel,
-		rtl: def.rtl
-	};
+	return toInfo(config.locales[hasLocale(config, active) ? active : config.defaultLocale]);
 }
 
 export function getDefaultLocale(): LocaleInfo {
 	const config = getCurrentConfig();
-	const def = config.locales[config.defaultLocale];
-	return {
-		code: def.code,
-		label: def.label,
-		nativeLabel: def.nativeLabel,
-		rtl: def.rtl
-	};
+	return toInfo(config.locales[config.defaultLocale]);
 }
 
 export function getLocales(): LocaleInfo[] {
 	const config = getCurrentConfig();
-	return config.codes.map((code) => {
-		const def = config.locales[code];
-		return {
-			code: def.code,
-			label: def.label,
-			nativeLabel: def.nativeLabel,
-			rtl: def.rtl
-		};
-	});
+	return config.codes.map((code) => toInfo(config.locales[code]));
+}
+
+/**
+ * The URL of `href`, a root-relative app path (`/about?x#y`), in `locale` (default: the active
+ * one). Other hrefs (absolute, protocol-relative, relative) are returned as-is.
+ * - path mode: `/fr/about`; a locale prefix already in `href` is replaced.
+ * - cookie mode: `href` for the active locale, else `href` with `?lang=fr`, which switches to it.
+ * - domain mode: `href` for the active locale, else `//fr.example.com/about` (or `href` when the
+ *   locale has no domain of its own).
+ * Use it where the library can't localize for you without loss: `goto(localizeHref('/x'), opts)`
+ * keeps `opts`, `window.open()`, links in emails or copied to the clipboard.
+ */
+export function localizeHref(href: string, locale?: LocaleCode): string {
+	const config = getCurrentConfig();
+	const current = getActiveLocale();
+	const active = hasLocale(config, current) ? current : config.defaultLocale;
+	const code = locale ?? active;
+	if (!hasLocale(config, code)) {
+		warn('unknown-locale', `localizeHref called with unknown code "${code}".`);
+		return href;
+	}
+	if (href.charCodeAt(0) !== 47 || href.charCodeAt(1) === 47) return href; // '/', not '//'
+	if (config.mode === 'path') {
+		const [path, suffix] = splitHref(href);
+		return localizePath(extractPathLocale(path, config).rest, code, config) + suffix;
+	}
+	if (code === active) return href;
+	if (config.mode === 'cookie') {
+		const url = new URL(href, 'http://localhost');
+		url.searchParams.set('lang', code);
+		return url.pathname + url.search + url.hash;
+	}
+	const host = domainForLocale(code, config);
+	return host ? `//${host}${href}` : href;
 }
 
 // Bumped by every setLocale() so an earlier, slower switch can't overwrite a later one's state

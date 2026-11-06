@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import type { Plugin, ViteDevServer } from 'vite';
+import type { Logger, Plugin, ViteDevServer } from 'vite';
 import type { I18nKeyManifest } from './hooks.ts';
+import { ALL_KEYS } from './prune.ts';
 
 export interface SvelteI18nPluginOptions {
 	/** Route root. Defaults to `src/routes`. */
@@ -34,33 +35,128 @@ const SOURCE_EXTS = ['.ts', '.js', '.svelte', '.svelte.ts', '.svelte.js', '.mts'
 
 const toPosix = (path: string) => path.replace(/\\/g, '/');
 
-/** Calls to `t` (or an alias) with a literal key: `'key'`, `"key"`, or a static `` `key` ``. */
-function keyCallRe(names: string[]): RegExp {
-	const alt = names.map((n) => n.replace(/[$]/g, '\\$')).join('|');
-	return new RegExp(
-		`(?:^|[^.\\w$])(?:${alt})\\s*\\(\\s*(?:(['"])([^'"\\n]+)\\1|\`([^\`$\\n]+)\`)`,
-		'g'
-	);
-}
+// `const { t: tr } = createI18n(…)` — destructured under another name.
+const T_DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=/g;
+// `const tr = translator(await parent())` (or `i18n.translator(…)`) in a universal load.
+const TRANSLATOR_RE = /\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$]+\s*\.\s*)?translator\s*\(/g;
 
-function tAliases(src: string): string[] {
-	const names = ['t'];
-	for (const m of src.matchAll(T_ALIAS_RE)) {
-		for (const spec of m[1].split(',')) {
-			const alias = spec.match(/^\s*t\s+as\s+([\w$]+)\s*$/);
-			if (alias) names.push(alias[1]);
+/**
+ * The names `t` is called by in a file, and whether the file binds them itself (imports or
+ * destructures them), which tells a translation call from an unrelated function named `t`.
+ */
+function tNames(src: string): { names: string[]; bound: Set<string> } {
+	const names = new Set(['t']);
+	const bound = new Set<string>();
+	for (const re of [T_ALIAS_RE, T_DESTRUCTURE_RE]) {
+		for (const m of src.matchAll(re)) {
+			for (const spec of m[1].split(',')) {
+				const alias = spec.match(/^\s*t\s*(?:\bas\b|:)\s*([\w$]+)\s*$/);
+				if (alias) {
+					names.add(alias[1]);
+					bound.add(alias[1]);
+				} else if (/^\s*t\s*$/.test(spec)) {
+					bound.add('t');
+				}
+			}
 		}
 	}
-	return names;
+	for (const m of src.matchAll(TRANSLATOR_RE)) {
+		names.add(m[1]);
+		bound.add(m[1]);
+	}
+	return { names: [...names], bound };
 }
 
-// Route components whose t() calls render in the browser for a page: the page, every layout above
-// it (including `@` layout resets), and every error boundary above it (SvelteKit renders the nearest
-// `+error.svelte` with the failing route's data, i.e. its pruned dictionary). Load files aren't
-// scanned: server loads translate against the full dictionary, and universal loads can't translate
-// reliably in the browser (they run before <I18n /> has the page's dictionaries — see README).
-const PAGE_FILE_RE = /^\+page(?:@[^.]*)?\.svelte$/;
-const LAYOUT_FILE_RE = /^\+layout(?:@[^.]*)?\.svelte$|^\+error\.svelte$/;
+/** A call to one of `names` (or a `.t(` member call); group 1 is the name. */
+function callRe(names: string[]): RegExp {
+	const alt = names.map((n) => n.replace(/[$]/g, '\\$')).join('|');
+	return new RegExp(`(?<![\\w$])(${alt})\\s*\\(`, 'g');
+}
+
+type KeyArg =
+	| { kind: 'key'; key: string }
+	| { kind: 'prefix'; prefix: string }
+	| { kind: 'dynamic' };
+
+const skipSpace = (src: string, i: number) => {
+	while (i < src.length && /\s/.test(src[i])) i++;
+	return i;
+};
+
+/**
+ * What the first argument of the call whose `(` is at `open` says about its key: a literal
+ * (`'a.b'`, `"a.b"`, `` `a.b` ``), a static prefix (`` `errors.${code}` ``, `'errors.' + code`), or
+ * an expression the scanner can't see into (`key`, `cond ? 'a' : 'b'`). `undefined` when it isn't
+ * a translation call (`t()`, `t(0.5)`, `t({…})`).
+ */
+function keyArg(src: string, open: number): KeyArg | undefined {
+	const start = skipSpace(src, open + 1);
+	const quote = src[start];
+	if (quote === "'" || quote === '"' || quote === '`') {
+		const end = src.indexOf(quote, start + 1);
+		if (end === -1) return undefined;
+		let body = src.slice(start + 1, end);
+		if (body.includes('\n')) return undefined;
+		const interpolation = quote === '`' ? body.indexOf('${') : -1;
+		if (interpolation !== -1) body = body.slice(0, interpolation);
+		const next = src[skipSpace(src, end + 1)];
+		if (interpolation === -1 && (next === ',' || next === ')')) {
+			return body ? { kind: 'key', key: body } : undefined;
+		}
+		if (interpolation !== -1 || next === '+') {
+			return body ? { kind: 'prefix', prefix: body } : { kind: 'dynamic' };
+		}
+		return { kind: 'dynamic' };
+	}
+	return /[A-Za-z_$]/.test(quote ?? '') ? { kind: 'dynamic' } : undefined;
+}
+
+// Comments, for spotting dynamic calls only (a key named in a comment still ships, as before):
+// HTML comments, and `//` / `/*` comments that start a line or follow a delimiter, so `'http://x'`
+// and `'/api/*'` in strings are left alone.
+const COMMENT_RE = /<!--[\s\S]*?-->|(^|[\s;{}()])\/\*[\s\S]*?\*\/|(^|[\s;{}()])\/\/[^\n]*/gm;
+const blankComments = (src: string) =>
+	src.replace(COMMENT_RE, (m, a = '', b = '') => (a || b) + m.slice((a || b).length).replace(/[^\n]/g, ' '));
+
+type ScanResult = { keys: Set<string>; dynamic: { line: number; call: string }[] };
+
+/** The keys a file's t() calls use: literal keys, prefixes as `prefix*`, and the dynamic calls. */
+function scanKeys(src: string): ScanResult {
+	const { names, bound } = tNames(src);
+	// Same length and line breaks as `src`, so an index tells whether a call is commented out.
+	const uncommented = blankComments(src);
+	const keys = new Set<string>();
+	const dynamic: ScanResult['dynamic'] = [];
+	for (const m of src.matchAll(callRe(names))) {
+		const name = m[1];
+		const member = src[m.index - 1] === '.';
+		// `x.t(…)`: an i18n instance. Aliases are plain names, so `x.tr(…)` is something else.
+		if (member && name !== 't') continue;
+		if (!member && /\bfunction\s*$/.test(src.slice(Math.max(0, m.index - 12), m.index))) {
+			continue; // a declaration, not a call
+		}
+		const arg = keyArg(src, m.index + m[0].length - 1);
+		if (!arg) continue;
+		if (arg.kind === 'key') keys.add(arg.key);
+		else if (arg.kind === 'prefix') keys.add(arg.prefix + '*');
+		// A direct call counts as dynamic only where the file binds the name (imports or
+		// destructures it): elsewhere `t` is some other function. Not in comments.
+		else if ((member || bound.has(name)) && uncommented[m.index] === src[m.index]) {
+			const line = src.slice(0, m.index).split('\n').length;
+			const end = src.indexOf(')', m.index);
+			dynamic.push({ line, call: src.slice(m.index, end === -1 ? m.index + 40 : end + 1) });
+		}
+	}
+	return { keys, dynamic };
+}
+
+// Route files whose t() calls run in the browser for a page: the page, every layout above it
+// (including `@` layout resets), every error boundary above it (SvelteKit renders the nearest
+// `+error.svelte` with the failing route's data, i.e. its pruned dictionary), and their universal
+// loads (`translator()`). Server loads aren't scanned: they translate against the full dictionary.
+const PAGE_COMPONENT_RE = /^\+page(?:@[^.]*)?\.svelte$/;
+const PAGE_FILE_RE = /^\+page(?:@[^.]*)?\.svelte$|^\+page\.(?:ts|js)$/;
+const LAYOUT_FILE_RE = /^\+layout(?:@[^.]*)?\.svelte$|^\+layout\.(?:ts|js)$|^\+error\.svelte$/;
 
 /**
  * String aliases from Vite's resolved config — SvelteKit puts `$lib` (honoring `kit.files.lib`) and
@@ -90,6 +186,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 	let aliases: Record<string, string> = {};
 	let manifest: I18nKeyManifest = { routes: {} };
 	let server: ViteDevServer | undefined;
+	let logger: Pick<Logger, 'warn'> = { warn: (msg) => console.warn(msg) };
 	const manifestModuleIds = new Set<string>();
 
 	// Compared as POSIX paths: Vite hands `handleHotUpdate` normalized (forward-slash) paths, while
@@ -99,22 +196,24 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		return f === localesAbs || f.startsWith(localesAbs + '/');
 	};
 
-	const fileCache = new Map<string, { keys: Set<string>; imports: string[] }>();
+	type Parsed = ScanResult & { imports: string[] };
+	const fileCache = new Map<string, Parsed>();
+	// Dynamic calls already reported, so a dev server reports each once, not on every rebuild.
+	const reported = new Set<string>();
 
-	function parse(file: string): { keys: Set<string>; imports: string[] } {
+	function parse(file: string): Parsed {
 		const cached = fileCache.get(file);
 		if (cached) return cached;
 		let src = '';
 		try {
 			src = readFileSync(file, 'utf8');
 		} catch {
-			const empty = { keys: new Set<string>(), imports: [] };
+			const empty = { keys: new Set<string>(), dynamic: [], imports: [] };
 			fileCache.set(file, empty);
 			return empty;
 		}
 
-		const keys = new Set<string>();
-		for (const m of src.matchAll(keyCallRe(tAliases(src)))) keys.add(m[2] ?? m[3]);
+		const { keys, dynamic } = scanKeys(src);
 
 		let importSrc = src;
 		if (file.endsWith('.svelte')) {
@@ -127,7 +226,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			for (const m of importSrc.matchAll(re)) imports.push(m[1]);
 		}
 
-		const result = { keys, imports };
+		const result = { keys, dynamic, imports };
 		fileCache.set(file, result);
 		return result;
 	}
@@ -170,17 +269,33 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		return undefined;
 	}
 
-	function collectKeys(entry: string, visited: Set<string>): Set<string> {
-		if (visited.has(entry)) return new Set();
+	/** Add the keys used by `entry` and everything it imports to `keys` (`*` for a dynamic call). */
+	function collectKeys(entry: string, visited: Set<string>, keys: Set<string>): void {
+		if (visited.has(entry)) return;
 		visited.add(entry);
-		const { keys, imports } = parse(entry);
-		const all = new Set(keys);
-		for (const spec of imports) {
-			const resolved = resolveImport(entry, spec);
-			if (!resolved) continue;
-			for (const k of collectKeys(resolved, visited)) all.add(k);
+		const parsed = parse(entry);
+		for (const k of parsed.keys) keys.add(k);
+		if (parsed.dynamic.length > 0) {
+			keys.add(ALL_KEYS);
+			reportDynamic(entry, parsed.dynamic);
 		}
-		return all;
+		for (const spec of parsed.imports) {
+			const resolved = resolveImport(entry, spec);
+			if (resolved) collectKeys(resolved, visited, keys);
+		}
+	}
+
+	function reportDynamic(file: string, calls: ScanResult['dynamic']): void {
+		for (const { line, call } of calls) {
+			const where = `${toPosix(relative(root, file))}:${line}`;
+			if (reported.has(`${where} ${call}`)) continue;
+			reported.add(`${where} ${call}`);
+			logger.warn(
+				`[svelte-i18n] ${where}: ${call} uses a key the scanner can't read, so routes that ` +
+					`render it ship full dictionaries. Use literal keys, or a static prefix like ` +
+					`t(\`errors.\${code}\`), which ships just that subtree.`
+			);
+		}
 	}
 
 	function routeIdFromDir(dir: string, routesAbs: string): string {
@@ -194,7 +309,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			const full = join(dir, name);
 			if (isDirectory(full)) walkRoutes(full, out);
 		}
-		if (names.some((name) => PAGE_FILE_RE.test(name))) out.push(dir);
+		if (names.some((name) => PAGE_COMPONENT_RE.test(name))) out.push(dir);
 	}
 
 	function isDirectory(path: string): boolean {
@@ -215,9 +330,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 
 	function collectDirKeys(dir: string, re: RegExp, keys: Set<string>): void {
 		for (const name of readDir(dir)) {
-			if (!re.test(name)) continue;
-			const full = join(dir, name);
-			for (const k of collectKeys(full, new Set())) keys.add(k);
+			if (re.test(name)) collectKeys(join(dir, name), new Set(), keys);
 		}
 	}
 
@@ -242,7 +355,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 				if (cur === routesAbs || cur.length < routesAbs.length) break;
 				cur = dirname(cur);
 			}
-			routes[routeIdFromDir(dir, routesAbs)] = [...keys].sort();
+			routes[routeIdFromDir(dir, routesAbs)] = keys.has(ALL_KEYS) ? [ALL_KEYS] : [...keys].sort();
 		}
 		manifest = { routes };
 	}
@@ -284,6 +397,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 
 		configResolved(config) {
 			root = config.root;
+			if (config.logger) logger = config.logger;
 			localesAbs = toPosix(resolve(root, localesDir));
 			aliases = {
 				$lib: 'src/lib',

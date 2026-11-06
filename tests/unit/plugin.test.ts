@@ -68,6 +68,7 @@ describe('svelteI18n plugin — manifest extraction', () => {
 		expect(getManifest(plugin).routes['/']).toEqual([
 			'a.comp',
 			'aliased.key',
+			'dyn.*',
 			'root.absolute',
 			'side.effect',
 			'static.template'
@@ -86,15 +87,24 @@ describe('svelteI18n plugin — manifest extraction', () => {
 		expect(m.routes['/about']).toEqual(['about.title', 'errors.root']);
 	});
 
-	it('does not scan load files (server or universal)', () => {
-		file('src/routes/+layout.ts', "export const load = () => ({ t: t('layout.load') });");
-		file('src/routes/blog/+page.ts', "export const load = () => ({ title: t('blog.load') });");
+	it('scans universal loads (translator), not server loads', () => {
+		file(
+			'src/routes/+layout.ts',
+			"export const load = ({ data }) => { const tr = i18n.translator(data); return { a: tr('layout.load') }; };"
+		);
+		file(
+			'src/routes/blog/+page.ts',
+			"export const load = async ({ parent }) => { const t = translator(await parent()); return { title: t('blog.load') }; };"
+		);
 		file('src/routes/blog/+page.server.ts', "export const load = () => ({ x: t('blog.server') });");
 		file('src/routes/blog/+page.svelte', "<script>t('blog.page');</script>");
+		// A load file alone doesn't make a page.
+		file('src/routes/api/+page.ts', "export const load = () => ({ x: t('api.load') });");
 		const plugin = svelteI18n();
 		setup(plugin);
 		const m = getManifest(plugin);
-		expect(m.routes['/blog']).toEqual(['blog.page']);
+		expect(m.routes['/blog']).toEqual(['blog.load', 'blog.page', 'layout.load']);
+		expect(m.routes['/api']).toBeUndefined();
 	});
 
 	it('handles @ layout-reset page and layout file names', () => {
@@ -251,26 +261,118 @@ describe('svelteI18n plugin — manifest extraction', () => {
 		expect(m.routes['/']).toContain('inner.greet');
 	});
 
-	it('skips template literal calls (dynamic keys)', () => {
+	it('turns template literals with a static head into prefixes', () => {
 		file(
 			'src/routes/+page.svelte',
-			"<script>t('static.key'); t(`dynamic.${name}`);</script>"
+			"<script>t('static.key'); t(`dynamic.${name}`); t('concat.' + x, { n });</script>"
 		);
 		const plugin = svelteI18n();
 		setup(plugin);
 		const m = getManifest(plugin);
-		expect(m.routes['/']).toEqual(['static.key']);
+		expect(m.routes['/']).toEqual(['concat.*', 'dynamic.*', 'static.key']);
 	});
 
-	it('does not match .t() method calls or set()', () => {
+	it('scans .t() member calls (i18n instances), not other methods or aliases as methods', () => {
 		file(
 			'src/routes/+page.svelte',
-			"<script>obj.t('not.this'); set('not.this'); t('actual.key');</script>"
+			"<script>import { t as tr } from '$lib/i18n'; i18n.t('member.key'); obj.tr('not.this'); set('not.this'); t('actual.key');</script>"
 		);
 		const plugin = svelteI18n();
 		setup(plugin);
 		const m = getManifest(plugin);
-		expect(m.routes['/']).toEqual(['actual.key']);
+		expect(m.routes['/']).toEqual(['actual.key', 'member.key']);
+	});
+
+	it('scans calls through a renamed destructuring', () => {
+		file(
+			'src/routes/+page.svelte',
+			"<script>const { t: tr } = i18n; tr('renamed.key');</script>"
+		);
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect(getManifest(plugin).routes['/']).toEqual(['renamed.key']);
+	});
+
+	describe('dynamic keys', () => {
+		const warnings: string[] = [];
+		const setupWithLogger = (plugin: Plugin) => {
+			warnings.length = 0;
+			(plugin.configResolved as (cfg: unknown) => void)({
+				root,
+				logger: { warn: (msg: string) => warnings.push(msg) }
+			});
+			(plugin.buildStart as () => void)();
+		};
+
+		it('ship full dictionaries to the routes that render them, with a warning', () => {
+			file(
+				'src/lib/Status.svelte',
+				"<script>import { t } from '$lib/i18n';\nlet { code } = $props();</script>\n<p>{t(code)}</p>"
+			);
+			file('src/routes/+layout.svelte', "<script>t('nav.home');</script>");
+			file(
+				'src/routes/status/+page.svelte',
+				"<script>import Status from '$lib/Status.svelte'; t('status.title');</script>"
+			);
+			file('src/routes/about/+page.svelte', "<script>t('about.title');</script>");
+			const plugin = svelteI18n();
+			setupWithLogger(plugin);
+			const m = getManifest(plugin);
+			expect(m.routes['/status']).toEqual(['*']);
+			expect(m.routes['/about']).toEqual(['about.title', 'nav.home']);
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain('src/lib/Status.svelte:3');
+			expect(warnings[0]).toContain('t(code)');
+		});
+
+		it('count calls through a translator() in a universal load', () => {
+			file('src/routes/+page.svelte', "<script>t('page.key');</script>");
+			file(
+				'src/routes/+page.ts',
+				"export const load = async ({ parent }) => { const tr = translator(await parent()); return { x: tr(key) }; };"
+			);
+			const plugin = svelteI18n();
+			setupWithLogger(plugin);
+			expect(getManifest(plugin).routes['/']).toEqual(['*']);
+			expect(warnings[0]).toContain('src/routes/+page.ts:1');
+		});
+
+		it('count member calls and ternaries, reported once per call across rebuilds', () => {
+			file(
+				'src/routes/+page.svelte',
+				"<script>import { t } from 'x'; i18n.t(key); t(ok ? 'a' : 'b');</script>"
+			);
+			const plugin = svelteI18n();
+			setupWithLogger(plugin);
+			expect(getManifest(plugin).routes['/']).toEqual(['*']);
+			expect(warnings).toHaveLength(2);
+			(plugin.buildStart as () => void)();
+			expect(warnings).toHaveLength(2);
+		});
+
+		it('ignore other functions named t, declarations, comments and non-key arguments', () => {
+			file(
+				'src/routes/+page.svelte',
+				[
+					'<script>',
+					"import { t } from '$lib/i18n';",
+					'// t(commented)',
+					'/* t(block) */',
+					'const ease = t(0.5); t(); t({ a: 1 });',
+					"t('real.key');",
+					'</script>',
+					'<!-- {t(html)} -->'
+				].join('\n')
+			);
+			file('src/lib/util.ts', 'function t(x) { return x; } export const y = (t) => t(value);');
+			file('src/routes/util/+page.svelte', "<script>import '$lib/util';</script>");
+			const plugin = svelteI18n();
+			setupWithLogger(plugin);
+			const m = getManifest(plugin);
+			expect(m.routes['/']).toEqual(['real.key']);
+			expect(m.routes['/util']).toEqual([]);
+			expect(warnings).toEqual([]);
+		});
 	});
 
 	it('deduplicates keys', () => {

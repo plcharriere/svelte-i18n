@@ -81,6 +81,7 @@
 		"@sveltejs/package": "^2.5.7",
 		"@sveltejs/vite-plugin-svelte": "^7.0.0",
 		"@types/node": "^25.6.0",
+		"happy-dom": "^20.14.6",
 		"publint": "^0.3.18",
 		"svelte": "^5.55.5",
 		"svelte-check": "^4.4.7",

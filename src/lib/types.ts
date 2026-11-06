@@ -175,8 +175,15 @@ export type TypedKey<S> = [S] extends [undefined]
 	? string
 	: Leaves<S> & string;
 
+// The params of each typed message in `V` (a union when the key is): plain strings contribute none.
+type ParamsOf<V> = V extends TypedMessageBrand<infer P> ? P : never;
+
+/**
+ * The params argument for key `K`. A union of keys (`t(ok ? 'a' : 'b')`) needs params that suit
+ * every message it may name: required if any of them is typed, with all of their params.
+ */
 export type TypedArgs<S, K extends string> = [S] extends [undefined]
 	? [params?: Record<string, unknown>]
-	: ValueAt<S, K> extends TypedMessageBrand<infer P>
-		? [params: P]
-		: [params?: Record<string, unknown>];
+	: [ParamsOf<ValueAt<S, K>>] extends [never]
+		? [params?: Record<string, unknown>]
+		: [params: UnionToIntersection<ParamsOf<ValueAt<S, K>>>];

@@ -6,10 +6,17 @@ export {
 	type TypedT
 } from './create.ts';
 export { schema, typed } from './schema.ts';
-export { setLocale, getCurrentLocale, getDefaultLocale, getLocales } from './locale.ts';
+export {
+	setLocale,
+	getCurrentLocale,
+	getDefaultLocale,
+	getLocales,
+	localizeHref
+} from './locale.ts';
 export { isLoadingLocale, getLoadingLocale } from './loading.svelte.ts';
 export { createI18nReroute, getRequestLocale } from './reroute.ts';
 export { getSeoLinks } from './seo.ts';
+export { translator, type Translate } from './translator.ts';
 export { default as I18n } from './I18n.svelte';
 export {
 	primeDictionary,

@@ -2,6 +2,7 @@ import { createI18n } from "$lib";
 
 export const {
 	t,
+	translator,
 	setLocale,
 	getCurrentLocale,
 	getDefaultLocale,

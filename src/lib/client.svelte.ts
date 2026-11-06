@@ -1,66 +1,23 @@
-import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
+import { beforeNavigate, goto } from '$app/navigation';
 import { setClientLocaleAccessor } from './active-locale.ts';
-import { getCookieBroadcastChannel } from './broadcast.ts';
+import { listenForDevReloads } from './client-dev.ts';
+import { localizedNavigationTarget, observeLinks, rewriteLinks } from './client-links.ts';
+import { listenForTabSwitches } from './client-sync.ts';
+import { peekCurrentConfig } from './config.ts';
 import { primeDictionary } from './dictionary.ts';
-import {
-	extractPathLocale,
-	isExternalRel,
-	localizeLink,
-	localizePath,
-	LOCALIZED_ACTION_ATTR,
-	LOCALIZED_HREF_ATTR
-} from './path-locale.ts';
-import { hasLocale, peekCurrentConfig } from './config.ts';
 import { isInterceptionSuspended } from './intercept.ts';
-import { bumpTranslationRevision } from './t.svelte.ts';
-import type { BeforeNavigate } from '@sveltejs/kit';
-import type {
-	Dictionary,
-	I18nPageData,
-	LocaleCode,
-	ResolvedI18nConfig
-} from './types.ts';
+import type { Dictionary, I18nPageData, LocaleCode } from './types.ts';
 
+// The browser's active locale: the page data's, set by <I18n />. Undefined until it mounts.
 let code = $state<LocaleCode | undefined>(undefined);
 
 if (typeof window !== 'undefined') {
 	setClientLocaleAccessor(() => code);
-
-	if (import.meta.hot) {
-		import.meta.hot.on('svelte-i18n:locale-changed', (payload: unknown) => {
-			const { code: c, dict } = (payload ?? {}) as {
-				code?: LocaleCode;
-				dict?: Dictionary;
-			};
-			if (!c || !dict) return;
-			const config = peekCurrentConfig();
-			if (!config || !hasLocale(config, c)) {
-				// Not a locale file (a helper under the locales dir that locale files import): the
-				// server dropped its dictionary cache, so refetch page data and re-render.
-				invalidateAll().then(bumpTranslationRevision);
-				return;
-			}
-			primeDictionary(c, dict);
-			bumpTranslationRevision();
-		});
-		import.meta.hot.on('svelte-i18n:manifest-changed', () => {
-			invalidateAll().then(bumpTranslationRevision);
-		});
-	}
+	listenForDevReloads();
 }
 
 export function setActiveCode(value: LocaleCode): void {
 	code = value;
-}
-
-function getActiveCode(): LocaleCode {
-	const c = code ?? peekCurrentConfig()?.defaultLocale;
-	if (!c) {
-		throw new Error(
-			'[svelte-i18n] Active locale requested before createI18n() was called.'
-		);
-	}
-	return c;
 }
 
 function primeChain(data: I18nPageData): void {
@@ -70,9 +27,8 @@ function primeChain(data: I18nPageData): void {
 	}
 }
 
-export function setupI18n(
-	source: I18nPageData | (() => I18nPageData)
-): void {
+/** Called by <I18n />: adopt each page's locale and dictionaries, and keep the document in step. */
+export function setupI18n(source: I18nPageData | (() => I18nPageData)): void {
 	const read = typeof source === 'function' ? source : () => source;
 	if (typeof window === 'undefined') return;
 
@@ -81,134 +37,41 @@ export function setupI18n(
 	primeChain(initial);
 
 	const data = $derived(read());
+	const locale = $derived(data.locale);
+	const rtl = $derived(data.rtl ?? false);
+	const active = () => code ?? locale;
 
+	// Before the DOM updates, so the new page renders against its own dictionaries.
 	$effect.pre(() => {
 		primeChain(data);
-		if (code !== data.locale) code = data.locale;
+		if (code !== locale) code = locale;
 	});
 
 	$effect(() => {
-		if (typeof document === 'undefined') return;
-		document.documentElement.lang = data.locale;
-		document.documentElement.dir = data.rtl ? 'rtl' : 'ltr';
+		document.documentElement.lang = locale;
+		document.documentElement.dir = rtl ? 'rtl' : 'ltr';
+	});
 
+	// Path mode: a full pass when the locale changes (re-localizing the links we localized
+	// before), then localize links as they're rendered.
+	$effect(() => {
 		const config = peekCurrentConfig();
-		if (config?.mode === 'path') rewriteLinks(data.locale, config);
+		if (config?.mode === 'path') rewriteLinks(document, locale, config);
+	});
+	$effect(() => {
+		const config = peekCurrentConfig();
+		if (config?.mode === 'path') return observeLinks(document.body, active, config);
 	});
 
 	beforeNavigate((nav) => {
 		if (isInterceptionSuspended()) return;
 		const config = peekCurrentConfig();
 		if (!config) return;
-		const target = localizedNavigationTarget(nav, getActiveCode(), config);
+		const target = localizedNavigationTarget(nav, active(), config);
 		if (!target) return;
 		nav.cancel();
 		goto(target);
 	});
 
-	const channel = getCookieBroadcastChannel();
-	if (channel) {
-		const onMessage = (e: MessageEvent) => {
-			const config = peekCurrentConfig();
-			if (!config || config.mode !== 'cookie') return;
-			if (!hasLocale(config, e.data)) return;
-			if (e.data === code) return;
-			// A `?lang=` in this tab's URL would re-persist its locale on the refetch and undo the
-			// other tab's switch, so drop it (as setLocale does in the tab that switched).
-			const url = new URL(window.location.href);
-			if (url.searchParams.has('lang')) {
-				url.searchParams.delete('lang');
-				goto(url.pathname + url.search + url.hash, {
-					replaceState: true,
-					invalidateAll: true,
-					noScroll: true,
-					keepFocus: true
-				});
-			} else {
-				invalidateAll();
-			}
-		};
-		channel.addEventListener('message', onMessage);
-		$effect(() => () => channel.removeEventListener('message', onMessage));
-	}
-}
-
-/**
- * Path mode: where an unprefixed same-origin navigation should go instead, to stay in the active
- * locale — or `undefined` to let it through.
- * - Back/forward (`popstate`) goes through: the URL is the source of truth, so the locale follows
- *   the history entry; re-prefixing would cancel the pop and push a new entry, trapping the user
- *   in the current locale.
- * - Full-page navigations (`willUnload`: `rel="external"`, `data-sveltekit-reload`) go through:
- *   they leave the router, often for a static file or another app that no locale prefix serves;
- *   app links among them were already localized in the HTML.
- * @internal exported for tests
- */
-export function localizedNavigationTarget(
-	nav: Pick<BeforeNavigate, 'type' | 'to' | 'willUnload'>,
-	active: LocaleCode,
-	config: ResolvedI18nConfig
-): string | undefined {
-	if (config.mode !== 'path' || !nav.to || nav.type === 'popstate' || nav.willUnload) {
-		return undefined;
-	}
-	if (typeof window !== 'undefined' && nav.to.url.origin !== window.location.origin) {
-		return undefined;
-	}
-	const { pathname, search, hash } = nav.to.url;
-	if (extractPathLocale(pathname, config).code) return undefined;
-	if (active === config.defaultLocale) return undefined;
-	return `${localizePath(pathname, active, config)}${search}${hash}`;
-}
-
-function rewriteLinks(
-	current: LocaleCode,
-	config: ResolvedI18nConfig
-): void {
-	for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href]')) {
-		rewriteAnchor(a, current, config);
-	}
-	for (const form of document.querySelectorAll<HTMLFormElement>('form[action]')) {
-		rewriteLink(form, 'action', current, config);
-	}
-}
-
-type LinkElement = Pick<Element, 'getAttribute' | 'setAttribute' | 'removeAttribute'>;
-
-/**
- * Localize an anchor for the active locale (see `rewriteLink`). Anchors with `download` or
- * `rel="external"` point at files or other apps that no locale prefix serves, so they're skipped.
- * @internal exported for tests
- */
-export function rewriteAnchor(
-	a: LinkElement,
-	current: LocaleCode,
-	config: ResolvedI18nConfig
-): void {
-	if (a.getAttribute('download') !== null) return;
-	if (isExternalRel(a.getAttribute('rel'))) return;
-	rewriteLink(a, 'href', current, config);
-}
-
-/**
- * Apply `localizeLink` to an element's `href` / `action`, keeping its `data-i18n-*` marker in step.
- */
-function rewriteLink(
-	el: LinkElement,
-	attr: 'href' | 'action',
-	current: LocaleCode,
-	config: ResolvedI18nConfig
-): void {
-	const value = el.getAttribute(attr);
-	if (value === null) return;
-	const marker = attr === 'href' ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
-	const original = el.getAttribute(marker);
-	const next = localizeLink(value, original, current, config);
-	if (!next) return;
-	if (next.value !== value) el.setAttribute(attr, next.value);
-	if (next.original === null) {
-		if (original !== null) el.removeAttribute(marker);
-	} else if (next.original !== original) {
-		el.setAttribute(marker, next.original);
-	}
+	$effect(() => listenForTabSwitches(() => code));
 }
