@@ -105,31 +105,27 @@ function rewriteLink(
 }
 
 /**
- * Where an unprefixed same-origin navigation should go instead, to stay in the active locale — or
- * `undefined` to let it through. Links are already localized in the DOM, so this mostly catches
- * `goto('/x')`, which is re-issued without its options (see `localizeHref`).
- * - Back/forward (`popstate`) goes through: the URL is the source of truth, so the locale follows
- *   the history entry; re-prefixing would cancel the pop and push a new entry, trapping the user
- *   in the current locale.
- * - Full-page navigations (`willUnload`: `rel="external"`, `data-sveltekit-reload`) go through:
- *   they leave the router, often for a static file or another app that no locale prefix serves;
- *   app links among them were already localized in the HTML.
+ * Where an unprefixed `goto('/x')` should go instead, to stay in the active locale, or
+ * `undefined` to let the navigation through. It's re-issued without its options (see
+ * `localizeHref`). Other navigations go through as they are:
+ * - Links are already localized in the DOM, so an unprefixed one is meant that way, such as a
+ *   language switcher's `<a href>` to the default locale's URL.
+ * - Back/forward follows the history entry: re-prefixing would cancel the pop and push a new entry,
+ *   trapping the user in the current locale.
  * @internal exported for tests
  */
 export function localizedNavigationTarget(
-	nav: Pick<BeforeNavigate, 'type' | 'to' | 'willUnload'>,
+	nav: Pick<BeforeNavigate, 'type' | 'to'>,
 	active: LocaleCode,
 	config: ResolvedI18nConfig
 ): string | undefined {
-	if (config.mode !== 'path' || !nav.to || nav.type === 'popstate' || nav.willUnload) {
-		return undefined;
-	}
+	if (config.mode !== 'path' || nav.type !== 'goto' || !nav.to) return undefined;
+	if (active === config.defaultLocale) return undefined;
 	if (typeof window !== 'undefined' && nav.to.url.origin !== window.location.origin) {
 		return undefined;
 	}
 	const { pathname, search, hash } = nav.to.url;
 	if (config.base && !isUnderBase(pathname, config.base)) return undefined; // not the app's
 	if (extractPathLocale(pathname, config).code) return undefined;
-	if (active === config.defaultLocale) return undefined;
 	return `${localizePath(pathname, active, config)}${search}${hash}`;
 }

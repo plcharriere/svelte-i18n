@@ -105,16 +105,21 @@ describe('rewriteAnchor', () => {
 });
 
 describe('localizedNavigationTarget', () => {
-	const nav = (type: 'link' | 'goto' | 'popstate', path: string, willUnload = false) =>
-		({ type, to: { url: new URL(`http://x${path}`) }, willUnload }) as Parameters<
+	const nav = (type: 'link' | 'goto' | 'popstate', path: string) =>
+		({ type, to: { url: new URL(`http://x${path}`) } }) as Parameters<
 			typeof localizedNavigationTarget
 		>[0];
 
-	it('prefixes unprefixed navigations with the active locale', () => {
-		expect(localizedNavigationTarget(nav('link', '/cart?q#h'), 'fr', config)).toBe(
+	it('re-issues an unprefixed goto() in the active locale', () => {
+		expect(localizedNavigationTarget(nav('goto', '/cart?q#h'), 'fr', config)).toBe(
 			'/fr/cart?q#h'
 		);
 		expect(localizedNavigationTarget(nav('goto', '/'), 'fr', config)).toBe('/fr');
+	});
+
+	it('lets link clicks through: the DOM is localized, so an unprefixed link is meant', () => {
+		// A language switcher's link to the default locale's URL.
+		expect(localizedNavigationTarget(nav('link', '/cart'), 'fr', config)).toBeUndefined();
 	});
 
 	it('lets back/forward through so the locale follows the history entry', () => {
@@ -125,7 +130,7 @@ describe('localizedNavigationTarget', () => {
 
 	it('lets full-page navigations through (rel=external, data-sveltekit-reload)', () => {
 		expect(
-			localizedNavigationTarget(nav('link', '/brochure.pdf', true), 'fr', config)
+			localizedNavigationTarget(nav('link', '/brochure.pdf'), 'fr', config)
 		).toBeUndefined();
 	});
 

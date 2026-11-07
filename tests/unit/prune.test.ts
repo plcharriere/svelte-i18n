@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { hasKey, pickKeys, pruneDicts } from '../../src/lib/prune.ts';
+import type { Dictionary } from '../../src/lib/types.ts';
+import { pruneDicts } from '../../src/lib/prune.ts';
 
-describe('pickKeys', () => {
+// One locale: the dictionary cut down to `keys`.
+const pickKeys = (dict: Dictionary, keys: string[]) => pruneDicts(['x'], { x: dict }, keys).x;
+
+describe('pruneDicts — one locale', () => {
 	const dict = {
 		home: {
 			title: 'Home',
@@ -61,31 +65,6 @@ describe('pickKeys', () => {
 		const snapshot = JSON.stringify(dict);
 		pickKeys(dict, ['home.title', 'cart.title']);
 		expect(JSON.stringify(dict)).toBe(snapshot);
-	});
-});
-
-describe('hasKey', () => {
-	const dict = {
-		a: { b: { c: 'leaf' } },
-		flat: 'x'
-	};
-
-	it('returns true for a leaf at the path', () => {
-		expect(hasKey(dict, 'flat')).toBe(true);
-		expect(hasKey(dict, 'a.b.c')).toBe(true);
-	});
-
-	it('returns true for an intermediate object node', () => {
-		expect(hasKey(dict, 'a.b')).toBe(true);
-	});
-
-	it('returns false for missing branches', () => {
-		expect(hasKey(dict, 'a.missing')).toBe(false);
-		expect(hasKey(dict, 'nope')).toBe(false);
-	});
-
-	it('returns false when traversal hits a non-object', () => {
-		expect(hasKey(dict, 'flat.more')).toBe(false);
 	});
 });
 
@@ -176,7 +155,19 @@ describe('pruneDicts manifest patterns', () => {
 		expect(pickKeys(dict, ['constructor', 'a.toString', '__proto__.polluted', 'a.b'])).toEqual({
 			a: { b: 'x' }
 		});
-		expect(hasKey(dict, 'constructor')).toBe(false);
 		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+	});
+});
+
+describe('pruneDicts — subtree keys', () => {
+	it('fills the leaves a locale lacks from its fallback', () => {
+		const dicts = {
+			fr: { cart: { title: 'Panier' } },
+			en: { cart: { title: 'Cart', empty: 'Your cart is empty' }, other: 'x' }
+		};
+		expect(pruneDicts(['fr', 'en'], dicts, ['cart'])).toEqual({
+			fr: { cart: { title: 'Panier' } },
+			en: { cart: { empty: 'Your cart is empty' } }
+		});
 	});
 });

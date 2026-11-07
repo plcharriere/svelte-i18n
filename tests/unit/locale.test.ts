@@ -194,16 +194,34 @@ describe('localizeHref()', () => {
 		use('path', 'fr');
 		expect(localizeHref('/cart?x=1#h')).toBe('/fr/cart?x=1#h');
 		expect(localizeHref('/')).toBe('/fr');
-		expect(localizeHref('/cart', 'en')).toBe('/cart');
 		expect(localizeHref('/fr/cart', 'fr-CA')).toBe('/fr-CA/cart');
 		use('path', 'en');
 		expect(localizeHref('/fr/cart')).toBe('/cart');
 	});
 
-	it('cookie mode: adds ?lang= for another locale only', () => {
+	it("path mode: names the default locale from another one, so it isn't localized back", () => {
+		use('path', 'fr');
+		// `/en/cart` redirects to `/cart`; a bare `/cart` would be taken for an unlocalized link.
+		expect(localizeHref('/fr/cart?x#h', 'en')).toBe('/en/cart?x#h');
+		expect(localizeHref('/', 'en')).toBe('/en');
+		// Where `/en/…` is a 404, the canonical URL is all there is.
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'path',
+				defaultLocale: 'en',
+				defaultLocalePath: '404',
+				locales: { en: {}, fr: {} }
+			})
+		);
+		expect(localizeHref('/fr/cart', 'en')).toBe('/cart');
+	});
+
+	it('cookie mode: adds ?lang= for another locale only, and drops a stale one', () => {
 		use('cookie', 'fr');
 		expect(localizeHref('/cart?x=1#h')).toBe('/cart?x=1#h');
 		expect(localizeHref('/cart?x=1&lang=de#h', 'en')).toBe('/cart?x=1&lang=en#h');
+		// `?lang=en` on a French page would switch to English.
+		expect(localizeHref('/cart?lang=en&x=1#h')).toBe('/cart?x=1#h');
 	});
 
 	it("domain mode: links to the locale's own domain", () => {

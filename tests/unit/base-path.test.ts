@@ -72,6 +72,16 @@ describe('path helpers under a base', () => {
 		expect(hasTrailingSlash('/fr/', noBase)).toBe(true);
 	});
 
+	it('a link to the base root keeps following locale switches', () => {
+		const first = localizeLink('/app', null, 'fr', config)!;
+		expect(first).toEqual({ value: '/app/fr', original: '/app' });
+		expect(localizeLink(first.value, first.original, 'es', config)).toEqual({
+			value: '/app/es',
+			original: '/app'
+		});
+		expect(localizeLink('/app/fr?q', '/app?q', 'en', config)).toEqual({ value: '/app?q', original: null });
+	});
+
 	it('localize links inside the base only', () => {
 		expect(localizeLink('/app/about?x#y', null, 'fr', config)).toEqual({
 			value: '/app/fr/about?x#y',
@@ -198,13 +208,13 @@ describe('the rest of path mode under a base', () => {
 		setClientLocaleAccessor(() => 'fr');
 		expect(localizeHref('/app/about?x#y')).toBe('/app/fr/about?x#y');
 		expect(localizeHref('/app/fr/about', 'es')).toBe('/app/es/about');
-		expect(localizeHref('/app/fr', 'en')).toBe('/app/');
+		expect(localizeHref('/app/fr', 'en')).toBe('/app/en'); // redirects to `/app/`
 		expect(localizeHref('/about')).toBe('/about');
 	});
 
 	it('the navigation fallback re-prefixes inside the base only', () => {
 		const nav = (path: string) =>
-			({ type: 'goto', to: { url: new URL(`http://x${path}`) }, willUnload: false }) as Parameters<
+			({ type: 'goto', to: { url: new URL(`http://x${path}`) } }) as Parameters<
 				typeof localizedNavigationTarget
 			>[0];
 		expect(localizedNavigationTarget(nav('/app/cart?q'), 'fr', config)).toBe('/app/fr/cart?q');

@@ -1,5 +1,11 @@
 // Type-level regression checks (run by svelte-check, not vitest).
-import type { Dictionary, TypedArgs, TypedKey, TypedMessageBrand } from '../../src/lib/types.ts';
+import type {
+	Dictionary,
+	SchemaFromLocales,
+	TypedArgs,
+	TypedKey,
+	TypedMessageBrand
+} from '../../src/lib/types.ts';
 
 type S = {
 	errors: { 404: 'Not found'; '500': 'Oops' };
@@ -30,3 +36,22 @@ export type UnionOfPlain = Assert<
 // A locale annotated with the loose `Dictionary` type accepts any key instead of TS2589.
 type Loose = { app: Dictionary };
 export type LooseKeys = Assert<IsEqual<TypedKey<Loose>, `app.${string}`>>;
+
+// Locales declared `as const` have different texts; they must still share their keys.
+type Loads<T> = { load: () => Promise<{ default: T }> };
+type ConstEn = { readonly nav: { readonly home: 'Home' }; readonly cart: { readonly items: TypedMessageBrand<{ count: number }> } };
+type ConstFr = { readonly nav: { readonly home: 'Accueil' }; readonly cart: { readonly items: TypedMessageBrand<{ count: number }> } };
+type ConstSchema = SchemaFromLocales<{ en: Loads<ConstEn>; fr: Loads<ConstFr> }>;
+export type ConstLocales = Assert<IsEqual<TypedKey<ConstSchema>, 'nav.home' | 'cart.items'>>;
+type ConstParams = TypedArgs<ConstSchema, 'cart.items'>[0];
+export type ConstLocalesKeepParams = Assert<
+	[ConstParams] extends [{ count: number }] ? ([{ count: number }] extends [ConstParams] ? true : false) : false
+>;
+
+// A locale typed through an interface (no index signature).
+interface EnInterface {
+	nav: { home: string };
+}
+export type InterfaceLocale = Assert<
+	IsEqual<TypedKey<SchemaFromLocales<{ en: Loads<EnInterface> }>>, 'nav.home'>
+>;

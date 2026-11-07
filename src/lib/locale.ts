@@ -4,7 +4,13 @@ import { getCurrentConfig, hasLocale } from './config.ts';
 import { setActiveCode } from './client.svelte.ts';
 import { suspendInterception } from './intercept.ts';
 import { setLoadingLocale } from './loading.svelte.ts';
-import { extractPathLocale, hasTrailingSlash, localizePath, splitHref } from './path-locale.ts';
+import {
+	extractPathLocale,
+	hasTrailingSlash,
+	localizePath,
+	prefixPath,
+	splitHref
+} from './path-locale.ts';
 import { domainForLocale } from './resolver.ts';
 import { getActiveLocale } from './active-locale.ts';
 import { warn } from './warnings.ts';
@@ -33,7 +39,9 @@ export function getLocales(): LocaleInfo[] {
 /**
  * The URL of `href`, a root-relative app path (`/about?x#y`), in `locale` (default: the active
  * one). Other hrefs (absolute, protocol-relative, relative) are returned as-is.
- * - path mode: `/fr/about`; a locale prefix already in `href` is replaced.
+ * - path mode: `/fr/about`; a locale prefix already in `href` is replaced. From another locale, the
+ *   default locale's URL names it (`/en/about`, which redirects to `/about`): its unprefixed URL
+ *   would look like a link the library still has to localize.
  * - cookie mode: `href` for the active locale, else `href` with `?lang=fr`, which switches to it.
  * - domain mode: `href` for the active locale, else `//fr.example.com/about` (or `href` when the
  *   locale has no domain of its own).
@@ -54,14 +62,18 @@ export function localizeHref(href: string, locale?: LocaleCode): string {
 	if (href.charCodeAt(0) !== 47 || href.charCodeAt(1) === 47) return href; // '/', not '//'
 	if (config.mode === 'path') {
 		const [path, suffix] = splitHref(href);
-		return localizePath(extractPathLocale(path, config).rest, code, config) + suffix;
+		const { rest } = extractPathLocale(path, config);
+		const named = code === config.defaultLocale && code !== active && config.defaultLocalePath !== '404';
+		return (named ? prefixPath(rest, code, config) : localizePath(rest, code, config)) + suffix;
 	}
-	if (code === active) return href;
 	if (config.mode === 'cookie') {
 		const url = new URL(href, 'http://localhost');
-		url.searchParams.set('lang', code);
+		if (code !== active) url.searchParams.set('lang', code);
+		else if (url.searchParams.has('lang')) url.searchParams.delete('lang'); // would switch away
+		else return href;
 		return url.pathname + url.search + url.hash;
 	}
+	if (code === active) return href;
 	const host = domainForLocale(code, config);
 	return host ? `//${host}${href}` : href;
 }

@@ -181,7 +181,7 @@ Requirements for path mode:
 - Router integration should support browsing the default language through `/`-based routes without requiring the `/en` prefix.
 - Unsupported language-like prefixes must produce a not found response. The library must not silently strip or remap an unknown prefix, because doing so would mask broken links and produce two URLs (`/xx/about` and `/about`) for the same content.
 - For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML, and in the DOM after a client-side switch and whenever links are rendered or updated after hydration, so that a click keeps its `data-sveltekit-*` options and hover, copy-link and preloading see the localized URL. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone.
-- An unprefixed client navigation that no link covered (`goto('/x')`) must be re-issued in the active locale. The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves and keep their `goto()` options.
+- An unprefixed `goto('/x')` must be re-issued in the active locale. Link clicks must not be: links are already localized, so an unprefixed one is deliberate (a link to the default locale). The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves and keep their `goto()` options.
 - Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle.
 - A locale root must be built without a trailing slash (`/fr`), matching SvelteKit's default `trailingSlash`.
 - Under SvelteKit's `paths.base`, the locale must be the first segment after the base (`/app/fr/about`), read from SvelteKit without extra configuration. Links, redirects, SEO links and `localizeHref()` must take and return paths that include the base, as SvelteKit's own `goto` and `redirect` do, and must leave paths outside the base unchanged.
@@ -347,7 +347,7 @@ The library must provide a translation function named `t`.
 - The same placeholder may appear multiple times in a single translation string.
 - If a translation key cannot be resolved after fallback, `t()` must return an empty string.
 - Missing translation keys must produce a backend warning.
-- If a param is missing during message resolution, the library must substitute a neutral value and still render the rest of the message: `0` for number and plural arguments, the `other` branch for a select, and an empty string for plain variables, dates and times.
+- If a param is missing during message resolution, the library must report it and substitute a neutral value so the rest of the message still renders: `0` for number and plural arguments, the `other` branch for a select, and an empty string for plain variables. A date or time has no neutral value: a message missing one must render empty rather than show a made-up date.
 - Missing params must produce a backend warning.
 
 ### API Examples
@@ -500,7 +500,7 @@ The library must expose utilities for reading and changing the active locale.
 - In `domain` mode, if the target locale has no configured domain, `setLocale(code)` must do nothing.
 - `getCurrentLocale()` must return the current locale definition for the active locale.
 - `getLocales()` must return all configured locales together with their definitions.
-- `localizeHref(href, locale?)` must return the URL of a root-relative app path in the given locale (default: the active one): prefixed in `path` mode (replacing any locale prefix), with `?lang=` in `cookie` mode and on the locale's own domain in `domain` mode when the locale isn't the active one. Other hrefs must be returned unchanged.
+- `localizeHref(href, locale?)` must return the URL of a root-relative app path in the given locale (default: the active one): prefixed in `path` mode (replacing any locale prefix), with `?lang=` in `cookie` mode and on the locale's own domain in `domain` mode when the locale isn't the active one. In `path` mode, the default locale's URL must name it (`/en/about`) when another locale is active, unless `defaultLocalePath` is `'404'`, so it isn't localized back. In `cookie` mode, a `?lang=` naming another locale must be dropped for the active one. Other hrefs must be returned unchanged.
 - `translator(data)` must return a `t()` bound to a page's i18n data (its locale and delivered dictionaries), for universal loads, which run in the browser before `<I18n />` adopts the new page's data.
 
 ### API Shape Example
@@ -1008,7 +1008,7 @@ The library may ship, on each request, only the translation keys statically refe
 ### Requirements
 
 - The library must expose a Vite plugin via the `./vite` subpath export.
-- The plugin must statically scan each SvelteKit route — `+page.svelte`, its layouts and error boundaries, their universal loads, and their transitive imports — for `t()` calls at build/dev time, including member calls (`i18n.t('...')`), import aliases and renamed destructuring, and calls through a `translator()`.
+- The plugin must statically scan each SvelteKit route — `+page.svelte`, its layouts and error boundaries, their universal loads, and their transitive imports — for `t()` calls at build/dev time, including member calls (`i18n.t('...')`), calls through a `translator()`, and names `t` or `translator` are given by import aliases or renamed destructuring in any scanned file. Dynamic `import()` must be followed in scripts and markup; `import.meta.glob` must count as a dynamic key.
 - The plugin must produce a per-route manifest keyed by `event.route.id`, mapping each route to the set of dotted keys referenced from that route's component tree.
 - Installing the plugin must not require additional wiring in `hooks.server.ts`. The consumer's `createI18nHandle()` call with no arguments must automatically pick up the manifest.
 - Consumers must be able to override or supply their own manifest by passing `keyManifest` to `createI18nHandle()`.
@@ -1016,7 +1016,8 @@ The library may ship, on each request, only the translation keys statically refe
 - Pruning must be fallback-aware: each locale in the fallback chain must ship only the keys its descendant locale is missing. When the active locale is complete for a route, its ancestor locales must ship as empty subsets.
 - Unknown routes — those not present in the manifest (for example, 404 error pages) — must ship the full dictionaries. The library must never refuse to render a route because its keys were not enumerated at build time.
 - A literal first argument ships that key. A template literal or concatenation with a static head (`` t(`errors.${code}`) ``, `t('errors.' + code)`) ships every key under that prefix, recorded in the manifest as `errors.*`.
-- A key the scanner can't read (`t(someVar)`) must never be pruned away silently: routes that render such a call must ship full dictionaries (manifest entry `*`), and the plugin must warn once per call with its file and line. Calls in comments, function declarations, and calls to a `t` the file doesn't import or destructure must not count.
+- A manifest key naming a subtree (`cart`) ships every leaf under it, each from the first locale of the chain that has it.
+- A key the scanner can't read (`t(someVar)`, or any first argument that isn't a plain string) must never be pruned away silently: routes that render such a call must ship full dictionaries (manifest entry `*`), and the plugin must warn once per call with its file and line. Calls in comments, function declarations, and calls to a `t` the file doesn't import or destructure must not count.
 
 ### Consumer Setup Example
 

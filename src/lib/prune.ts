@@ -1,9 +1,10 @@
 import type { Dictionary, LocaleCode } from './types.ts';
 
 /**
- * Key-manifest entries (see the Vite plugin): a key (`cart.title`, or a subtree such as `cart`),
- * a prefix ending in `*` (`errors.*`, from `` t(`errors.${code}`) ``), or `*` alone: every key,
- * for a route that calls t() with a key the scanner can't see.
+ * Key-manifest entries (see the Vite plugin): a key (`cart.title`, or a subtree such as `cart`,
+ * which ships every key under it), a prefix ending in `*` (`errors.*`, from
+ * `` t(`errors.${code}`) ``), or `*` alone: every key, for a route that calls t() with a key the
+ * scanner can't see.
  */
 export const ALL_KEYS = '*';
 
@@ -17,7 +18,7 @@ export function pruneDicts(
 	keys: string[]
 ): Record<LocaleCode, Dictionary> {
 	if (keys.includes(ALL_KEYS)) return dicts;
-	const wanted = expandPrefixes(chain, dicts, keys);
+	const wanted = leafKeys(chain, dicts, keys);
 	const out: Record<LocaleCode, Dictionary> = {};
 	const claimed = new Set<string>();
 	for (const code of chain) {
@@ -36,26 +37,37 @@ export function pruneDicts(
 	return out;
 }
 
-/** `keys` with each `prefix*` replaced by the leaf keys under it, in any locale of the chain. */
-function expandPrefixes(
+/**
+ * `keys` as leaf keys: each `prefix*`, and each key naming a subtree (`cart`), replaced by the leaves
+ * under it in any locale of the chain, so a fallback can still supply the ones a locale lacks.
+ */
+function leafKeys(
 	chain: LocaleCode[],
 	dicts: Record<LocaleCode, Dictionary>,
 	keys: string[]
-): Iterable<string> {
-	if (!keys.some((k) => k.endsWith('*'))) return keys;
+): Set<string> {
 	const out = new Set<string>();
 	for (const key of keys) {
-		if (!key.endsWith('*')) {
+		const prefix = key.endsWith('*')
+			? key.slice(0, -1)
+			: chain.some((code) => isSubtree(dicts[code], key))
+				? key + '.'
+				: undefined;
+		if (prefix === undefined) {
 			out.add(key);
 			continue;
 		}
-		const prefix = key.slice(0, -1);
 		for (const code of chain) {
 			const dict = dicts[code];
 			if (dict) collectLeaves(dict, '', prefix, out);
 		}
 	}
 	return out;
+}
+
+function isSubtree(dict: Dictionary | undefined, key: string): boolean {
+	const value = dict && lookup(dict, key);
+	return typeof value === 'object' && value !== null;
 }
 
 function collectLeaves(node: Dictionary, path: string, prefix: string, out: Set<string>): void {
@@ -100,17 +112,4 @@ function setAt(out: Dictionary, key: string, value: Dictionary | string): void {
 		}
 	}
 	dst[parts[parts.length - 1]] = value;
-}
-
-export function hasKey(dict: Dictionary, key: string): boolean {
-	return lookup(dict, key) !== undefined;
-}
-
-export function pickKeys(dict: Dictionary, keys: string[]): Dictionary {
-	const out: Dictionary = {};
-	for (const key of keys) {
-		const value = lookup(dict, key);
-		if (value !== undefined) setAt(out, key, value);
-	}
-	return out;
 }

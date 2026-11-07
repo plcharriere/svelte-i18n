@@ -7,6 +7,7 @@ import { manifest as builtinManifest } from './manifest.ts';
 import { extractPathLocale } from './path-locale.ts';
 import { pruneDicts } from './prune.ts';
 import { resolveActiveLocale } from './resolver.ts';
+import { getSeoLinks } from './seo.ts';
 import { localizeLocation, localizeRedirect, rewriteLinks } from './ssr-rewrite.ts';
 import type {
 	Dictionary,
@@ -117,6 +118,24 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 		}
 		return localized ? localizeRedirect(response, event, code, config) : response;
 	};
+}
+
+/**
+ * The data `<I18n />` needs, for the root `+layout.server.ts`:
+ *
+ *   export const load = (event) => ({ i18n: getI18nPageData(event) });
+ *
+ * It reads `url`, so SvelteKit re-runs the load on every client navigation and each route's
+ * dictionaries reach the browser, and it adds the SEO links for the page.
+ */
+export function getI18nPageData({ locals, url }: Pick<RequestEvent, 'locals' | 'url'>): I18nPageData {
+	const i18n = locals.i18n;
+	if (!i18n) {
+		throw new Error(
+			'[svelte-i18n] getI18nPageData(): no `locals.i18n`. Add `createI18nHandle()` to hooks.server.ts.'
+		);
+	}
+	return { ...i18n, seo: getSeoLinks({ url, locale: i18n.locale }) };
 }
 
 /**

@@ -15,12 +15,7 @@ export function getSeoLinks(options?: {
 	if (options?.url instanceof URL) void options.url.pathname;
 	if (!config.seo) return undefined;
 	const url = new URL(
-		typeof options?.url === 'string'
-			? options.url
-			: options?.url?.toString() ??
-				(typeof window !== 'undefined'
-					? window.location.href
-					: 'http://localhost/')
+		options?.url ?? (typeof window !== 'undefined' ? window.location.href : 'http://localhost/')
 	);
 	const activeLocale =
 		options?.locale ?? getActiveLocale() ?? config.defaultLocale;

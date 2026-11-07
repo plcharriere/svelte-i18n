@@ -1,4 +1,4 @@
-import IntlMessageFormat from 'intl-messageformat';
+import IntlMessageFormat, { type Formatters } from 'intl-messageformat';
 import { intlLocale } from './intl-locale.ts';
 import { warnOnce } from './warnings.ts';
 
@@ -7,7 +7,7 @@ type ArgKind = 'variable' | 'number' | 'date' | 'select';
 type ArgInfo = Map<string, ArgKind>;
 
 // Element types of the ICU AST (`TYPE` in @formatjs/icu-messageformat-parser, which
-// intl-messageformat doesn't re-export). Tags (8) never appear: messages compile with `ignoreTag`.
+// intl-messageformat doesn't re-export).
 const LITERAL = 0;
 const ARGUMENT = 1;
 const NUMBER = 2;
@@ -25,14 +25,31 @@ type AstNode = {
 const formatterCache: Map<string, Cache> = new Map();
 const argInfoCache: Map<string, ArgInfo> = new Map();
 
-function compile(locale: string, message: string | AstNode[]): IntlMessageFormat {
-	return new IntlMessageFormat(
-		message as ConstructorParameters<typeof IntlMessageFormat>[0],
-		intlLocale(locale),
-		undefined,
-		{ ignoreTag: true }
-	);
+// One set of Intl formatters shared by every compiled message. By default each message makes its
+// own, which is about a third of its memory. Keyed, like intl-messageformat's, by the arguments.
+const intlCache = new Map<string, Intl.NumberFormat | Intl.DateTimeFormat | Intl.PluralRules>();
+function shared<A extends unknown[], T extends Intl.NumberFormat | Intl.DateTimeFormat | Intl.PluralRules>(
+	kind: string,
+	make: (...args: A) => T
+): (...args: A) => T {
+	return (...args) => {
+		const key = kind + JSON.stringify(args);
+		let formatter = intlCache.get(key) as T | undefined;
+		if (!formatter) intlCache.set(key, (formatter = make(...args)));
+		return formatter;
+	};
 }
+const formatters: Formatters = {
+	getNumberFormat: shared('n', (locales?: string | string[], options?: Intl.NumberFormatOptions) =>
+		new Intl.NumberFormat(locales, options)
+	),
+	getDateTimeFormat: shared('d', (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) =>
+		new Intl.DateTimeFormat(...args)
+	),
+	getPluralRules: shared('p', (...args: ConstructorParameters<typeof Intl.PluralRules>) =>
+		new Intl.PluralRules(...args)
+	)
+};
 
 function getFormatter(locale: string, message: string): IntlMessageFormat {
 	let perLocale = formatterCache.get(locale);
@@ -42,7 +59,10 @@ function getFormatter(locale: string, message: string): IntlMessageFormat {
 	}
 	let formatter = perLocale.get(message);
 	if (!formatter) {
-		formatter = compile(locale, message);
+		formatter = new IntlMessageFormat(message, intlLocale(locale), undefined, {
+			ignoreTag: true,
+			formatters
+		});
 		perLocale.set(message, formatter);
 	}
 	return formatter;
@@ -61,63 +81,15 @@ function walkAst(nodes: AstNode[], info: ArgInfo): void {
 	for (const node of nodes) {
 		if (node.type === LITERAL || typeof node.value !== 'string') continue;
 		const name = node.value;
-		switch (node.type) {
-			case ARGUMENT:
-				// A plain `{x}` doesn't override a typed use of the same name elsewhere.
-				if (!info.has(name)) info.set(name, 'variable');
-				break;
-			case NUMBER:
-			case PLURAL:
-				info.set(name, 'number');
-				break;
-			case DATE:
-			case TIME:
-				info.set(name, 'date');
-				break;
-			case SELECT:
-				info.set(name, 'select');
-				break;
-		}
+		if (node.type === NUMBER || node.type === PLURAL) info.set(name, 'number');
+		else if (node.type === DATE || node.type === TIME) info.set(name, 'date');
+		else if (node.type === SELECT) info.set(name, 'select');
+		// A plain `{x}` doesn't override a typed use of the same name elsewhere.
+		else if (!info.has(name)) info.set(name, 'variable');
 		if (node.options) {
 			for (const option of Object.values(node.options)) walkAst(option.value, info);
 		}
 	}
-}
-
-/** The AST with the given date/time arguments turned into plain `{x}` ones. */
-function withPlainArguments(nodes: AstNode[], names: Set<string>): AstNode[] {
-	return nodes.map((node) => {
-		if ((node.type === DATE || node.type === TIME) && names.has(node.value!)) {
-			return { ...node, type: ARGUMENT, style: null };
-		}
-		if (!node.options) return node;
-		const options: Record<string, { value: AstNode[] }> = {};
-		for (const [key, option] of Object.entries(node.options)) {
-			options[key] = { ...option, value: withPlainArguments(option.value, names) };
-		}
-		return { ...node, options };
-	});
-}
-
-/**
- * A missing date/time argument has no neutral value (every Date formats to some day), so it
- * renders empty like a missing `{x}`: the message is recompiled with those arguments as plain ones.
- * Only on the error path; cached per message and set of missing names.
- */
-function withoutDates(
-	locale: string,
-	message: string,
-	formatter: IntlMessageFormat,
-	names: Set<string>
-): IntlMessageFormat {
-	const perLocale = formatterCache.get(locale)!;
-	const cacheKey = `${message}\u0000${[...names].sort().join('\u0000')}`;
-	let fallback = perLocale.get(cacheKey);
-	if (!fallback) {
-		fallback = compile(locale, withPlainArguments(formatter.getAst() as unknown as AstNode[], names));
-		perLocale.set(cacheKey, fallback);
-	}
-	return fallback;
 }
 
 // No `{`/`}` placeholders and no `''` escape: ICU would return the text unchanged (a lone `'` is
@@ -126,8 +98,9 @@ const ICU_SYNTAX_RE = /[{}]|''/;
 
 /**
  * Format `message` for `locale`. A missing parameter is reported and replaced by a neutral value,
- * so the rest of the message still renders: `''` for `{x}` and dates/times, `0` for numbers and
- * plurals, the `other` branch for a select. A malformed message is reported and renders `''`.
+ * so the rest of the message still renders: `''` for `{x}`, `0` for numbers and plurals, the
+ * `other` branch for a select. A date or time has no neutral value: a message missing one is
+ * reported and renders `''`, as does a malformed message.
  */
 export function formatMessage(
 	locale: string,
@@ -137,13 +110,12 @@ export function formatMessage(
 ): string {
 	if (!ICU_SYNTAX_RE.test(message)) return message;
 	try {
-		let formatter = getFormatter(locale, message);
+		const formatter = getFormatter(locale, message);
 		const info = collectArgInfo(message, formatter);
 
 		let input: Record<string, unknown> | undefined = params;
 		if (info.size > 0) {
 			let missing: Record<string, unknown> | null = null;
-			let missingDates: Set<string> | null = null;
 			for (const [name, kind] of info) {
 				if (params && params[name] !== undefined) continue;
 				warnOnce(
@@ -152,12 +124,11 @@ export function formatMessage(
 					`Missing param "${name}" for key "${context.key}" (locale "${locale}").`
 				);
 				missing ??= { ...params };
-				// '' matches no select option, so it takes the `other` branch ICU requires.
-				missing[name] = kind === 'number' ? 0 : '';
-				if (kind === 'date') (missingDates ??= new Set()).add(name);
+				// '' matches no select option, so it takes the `other` branch ICU requires. Any
+				// date formats to some day ('' is 1970), so NaN makes the formatter throw instead.
+				missing[name] = kind === 'number' ? 0 : kind === 'date' ? NaN : '';
 			}
 			if (missing) input = missing;
-			if (missingDates) formatter = withoutDates(locale, message, formatter, missingDates);
 		}
 
 		const result = formatter.format(input);
@@ -181,4 +152,5 @@ export function formatMessage(
 export function clearIcuCache(): void {
 	formatterCache.clear();
 	argInfoCache.clear();
+	intlCache.clear();
 }

@@ -19,6 +19,7 @@ export function warn(code: string, message: string): void {
 // for the lifetime of the process.
 const MAX_REPORTED_KEYS = 1000;
 const reported = new Map<string, Set<string>>();
+const capped = new Set<string>();
 
 /**
  * `warn()` once per `code` + `key`. The key is marked only after `warn()` returns: in strict mode
@@ -26,19 +27,11 @@ const reported = new Map<string, Set<string>>();
  */
 export function warnOnce(code: string, key: string, message: string): void {
 	let seen = reported.get(code);
-	if (!seen) {
-		seen = new Set();
-		reported.set(code, seen);
-	}
-	if (seen.has(key)) return;
+	if (!seen) reported.set(code, (seen = new Set()));
+	if (seen.has(key) || capped.has(code)) return;
 	if (seen.size >= MAX_REPORTED_KEYS) {
-		if (seen.size === MAX_REPORTED_KEYS) {
-			warn(
-				code,
-				`More than ${MAX_REPORTED_KEYS} distinct keys reported; further "${code}" warnings are suppressed.`
-			);
-			seen.add('\u0000overflow');
-		}
+		capped.add(code);
+		warn(code, `More than ${MAX_REPORTED_KEYS} distinct keys reported; further "${code}" warnings are suppressed.`);
 		return;
 	}
 	warn(code, message);
@@ -47,4 +40,5 @@ export function warnOnce(code: string, key: string, message: string): void {
 
 export function clearReportedWarnings(): void {
 	reported.clear();
+	capped.clear();
 }

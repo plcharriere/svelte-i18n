@@ -12,34 +12,28 @@ import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
 // --- Links -------------------------------------------------------------------------------------
 
-// A root-relative (`/about`) or dot-relative (`./about`, `../about`) `href` / `action` attribute
-// anywhere in the HTML. Case-sensitive: Svelte emits lowercase attribute names, and the `i` flag
-// would more than double the scan time.
-const LINK_ATTR_RE = /\s(href|action)=(["'])(\/[^"']*|\.\.?(?:\/[^"']*)?)\2/g;
+// An `<a>` or `<form>` start tag and its attributes. Quoted values may contain `>`. Written as
+// `plain* (quoted plain*)*` so it runs in linear time, even on an unterminated tag. Case-sensitive,
+// like the attribute patterns: Svelte emits lowercase names.
+const TAG_RE = /<(a|form)(?=[\s/>])([^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*)>/g;
+const HREF_RE = /\shref=(?:"([^"]*)"|'([^']*)')/;
+const ACTION_RE = /\saction=(?:"([^"]*)"|'([^']*)')/;
 const QUOTED_RE = /"[^"]*"|'[^']*'/g;
-const SKIP_HINT_RE = /data-i18n-|download|external/;
-const DOWNLOAD_ATTR_RE = /\sdownload(?=[\s=>/]|$)/i;
-const REL_ATTR_RE = /\srel=(["'])([^"']*)\1/i;
-// The rest of a tag up to its closing `>`, skipping quoted attribute values (which may contain
-// `>`). Written as an unrolled loop — `normal* (quoted normal*)*` — so it matches in linear time and
-// can't backtrack catastrophically on an unterminated tag.
-const TAG_REST_RE = /[^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/y;
+const DOWNLOAD_ATTR_RE = /\sdownload(?=[\s=/]|$)/i;
+const REL_ATTR_RE = /\srel=(?:"([^"]*)"|'([^']*)')/i;
 
 /**
- * Localize root-relative `<a href>` and `<form action>` values in rendered HTML for the active
- * (non-default) locale, following `localizeLink` — the rule the client applies after a locale
- * switch. Anchors with `download` or `rel="external"` are skipped: they point at files or other
- * apps, which reroute never serves under a locale prefix (`/fr/brochure.pdf` would 404).
+ * Localize the `<a href>` and `<form action>` app paths in rendered HTML for the active
+ * (non-default) locale, following `localizeLink`, the rule the client applies too. Anchors with
+ * `download` or `rel="external"` are skipped: they point at files or other apps, which no locale
+ * prefix serves (`/fr/brochure.pdf` would 404). Each rewritten element keeps its original value in
+ * a `data-i18n-*` attribute, so the client can re-localize it after a locale switch.
  *
  * With `pagePath` (the URL path being rendered), `./x` and `../x` values are resolved against it
  * first. That's what SvelteKit's `resolve()` and `base` produce while rendering (`paths.relative`,
  * the default), counting the locale segment: `../about` on `/fr/cart` is `/about`. A value that
  * resolves inside the locale is kept as written; one that leaves it is replaced by the localized
  * absolute path. In the browser, `resolve()` returns absolute paths, which the client localizes.
- *
- * Work is proportional to the links, not the page: scan for root- or dot-relative `href=` / `action=`
- * attributes, then check each one sits inside an `<a>` / `<form>` tag by stepping back to its `<`
- * (Svelte escapes `<` in attribute values) and forward to the tag's `>`.
  */
 export function rewriteLinks(
 	html: string,
@@ -47,81 +41,70 @@ export function rewriteLinks(
 	config: ResolvedI18nConfig,
 	pagePath?: string
 ): string {
+	const resolveDot = pagePath === undefined ? undefined : dotResolver(pagePath);
 	let out = '';
 	let copied = 0;
-	let dir: string[] | undefined;
-	LINK_ATTR_RE.lastIndex = 0;
-	for (let m = LINK_ATTR_RE.exec(html); m; m = LINK_ATTR_RE.exec(html)) {
-		const [match, attrName, quote, value] = m;
-		const relative = value.charCodeAt(0) === 46; // '.'
-		if (relative ? pagePath === undefined : value.charCodeAt(1) === 47) continue; // `//host/…`
-		const isAnchor = attrName === 'href';
-		const tagName = isAnchor ? 'a' : 'form';
-		const tagStart = html.lastIndexOf('<', m.index);
-		if (tagStart < copied || !html.startsWith(tagName, tagStart + 1)) continue;
-		const nameEnd = tagStart + 1 + tagName.length;
-		if (!isNameEnd(html.charCodeAt(nameEnd))) continue; // `<abbr`, `<area`, `<formula`…
-		TAG_REST_RE.lastIndex = nameEnd;
-		if (!TAG_REST_RE.test(html)) continue;
-		const tagEnd = TAG_REST_RE.lastIndex;
-		if (tagEnd <= m.index) continue; // the match is in text after the tag, not an attribute
-		const tag = html.slice(tagStart, tagEnd);
+	TAG_RE.lastIndex = 0;
+	for (let tag = TAG_RE.exec(html); tag; tag = TAG_RE.exec(html)) {
+		const [, name, attrs] = tag;
+		const isAnchor = name === 'a';
+		const attr = (isAnchor ? HREF_RE : ACTION_RE).exec(attrs);
+		if (!attr) continue;
 		const marker = isAnchor ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
-		// One scan for the rare cases: already localized, or (anchors) a file / external link.
-		if (SKIP_HINT_RE.test(tag)) {
-			if (tag.includes(marker) || (isAnchor && isFileLink(tag))) continue;
-		}
-		let target = value;
-		if (relative) {
-			dir ??= pagePath!.split('/').slice(1, -1); // `/fr/shop` → ['fr']
-			target = resolveDotPath(value, dir, pagePath!);
-		}
+		if (attrs.includes(marker) || (isAnchor && isFileLink(attrs))) continue;
+		const value = attr[1] ?? attr[2];
+		const target = value.startsWith('.') ? resolveDot?.(value) : value;
+		if (!target) continue;
 		const next = localizeLink(target, null, code, config);
-		if (!next || next.original === null || next.value === target) continue;
+		if (!next || next.original === null) continue;
+		const q = attr[1] === undefined ? "'" : '"';
+		const at = tag.index + 1 + name.length + attr.index; // where the attribute starts in `html`
 		out +=
-			html.slice(copied, m.index) +
-			`${match.charAt(0)}${attrName}=${quote}${next.value}${quote} ${marker}=${quote}${next.original}${quote}`;
-		copied = m.index + match.length;
-		LINK_ATTR_RE.lastIndex = tagEnd;
+			html.slice(copied, at) +
+			`${attr[0].charAt(0)}${isAnchor ? 'href' : 'action'}=${q}${next.value}${q} ${marker}=${q}${next.original}${q}`;
+		copied = at + attr[0].length;
 	}
 	return copied === 0 ? html : out + html.slice(copied);
 }
 
+// Leading `./` / `../` segments, as SvelteKit's resolve() renders them (`../../about`), or `.`/`..`.
+const DOT_LEAD_RE = /^(?:\.\.?(?:\/|$))+/;
+
 /**
- * Resolve a `./x` / `../x` value against the page's directory segments, as the browser would. A
- * string walk instead of `new URL()`, which costs several times more per link; values with dot
- * segments past the leading ones (`./a/../b`) take the `URL` route.
+ * Resolves `./x` / `../x` values from `pagePath` as the browser does (`../about` on `/fr/cart` is
+ * `/about`), or returns `undefined` for other values. Plain string work, with the directory of each
+ * leading `./` / `../` worked out once per page: `new URL()` per link costs twice as much.
  */
-function resolveDotPath(value: string, dir: string[], pagePath: string): string {
-	let i = 0;
-	let up = 0;
-	for (;;) {
-		if (value.startsWith('./', i)) i += 2;
-		else if (value.startsWith('../', i)) (i += 3), up++;
-		else if (i === value.length - 1 && value.charCodeAt(i) === 46) i += 1; // `.`
-		else if (i === value.length - 2 && value.startsWith('..', i)) (i += 2), up++;
-		else break;
-	}
-	const rest = value.slice(i);
-	if (rest.includes('/.')) {
-		const url = new URL(value, `http://h${pagePath}`);
-		return url.pathname + url.search + url.hash;
-	}
-	let path = '/';
-	for (let s = 0; s < dir.length - up; s++) path += dir[s] + '/';
-	return path + rest;
+function dotResolver(pagePath: string): (value: string) => string | undefined {
+	const pageDir = pagePath.slice(0, pagePath.lastIndexOf('/') + 1); // `/fr/cart` → `/fr/`
+	const dirs = new Map<string, string>();
+	return (value) => {
+		const lead = DOT_LEAD_RE.exec(value)?.[0];
+		if (!lead) return undefined;
+		const rest = value.slice(lead.length);
+		if (rest.includes('/.')) {
+			const url = new URL(value, `http://h${pagePath}`); // `./a/../b`: let URL do it
+			return url.pathname + url.search + url.hash;
+		}
+		let dir = dirs.get(lead);
+		if (dir === undefined) {
+			dir = pageDir;
+			for (let up = lead.split('..').length - 1; up > 0 && dir.length > 1; up--) {
+				dir = dir.slice(0, dir.lastIndexOf('/', dir.length - 2) + 1);
+			}
+			dirs.set(lead, dir);
+		}
+		return dir + rest;
+	};
 }
 
-/** Whitespace, `/` or `>`: the character after a complete tag name. */
-function isNameEnd(c: number): boolean {
-	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 47 || c === 62;
-}
-
-function isFileLink(tag: string): boolean {
-	if (tag.includes('download') && DOWNLOAD_ATTR_RE.test(tag.replace(QUOTED_RE, '""'))) {
+function isFileLink(attrs: string): boolean {
+	if (attrs.includes('download') && DOWNLOAD_ATTR_RE.test(attrs.replace(QUOTED_RE, '""'))) {
 		return true;
 	}
-	return tag.includes('external') && isExternalRel(REL_ATTR_RE.exec(tag)?.[2] ?? null);
+	if (!attrs.includes('external')) return false;
+	const rel = REL_ATTR_RE.exec(attrs);
+	return isExternalRel(rel ? (rel[1] ?? rel[2]) : null);
 }
 
 // --- Redirects ---------------------------------------------------------------------------------

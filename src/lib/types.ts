@@ -134,11 +134,16 @@ type SchemaLeaves<L extends LocalesMap> = {
 		: never;
 }[keyof L];
 
+// Texts widened to `string`, typed messages kept: locales declared `as const` have different
+// literal texts, which would intersect to `never`.
+type WidenTexts<T> =
+	T extends TypedMessageBrand<unknown> ? T : T extends string ? string : { [K in keyof T]: WidenTexts<T[K]> };
+
 export type SchemaFromLocales<L extends LocalesMap> = [
 	SchemaLeaves<L>
 ] extends [never]
 	? undefined
-	: UnionToIntersection<SchemaLeaves<L>>;
+	: UnionToIntersection<WidenTexts<SchemaLeaves<L>>>;
 
 type Join<P extends string, K extends string | number> = P extends '' ? `${K}` : `${P}.${K}`;
 
@@ -149,7 +154,7 @@ export type Leaves<T, P extends string = ''> = T extends string
 	? P
 	: T extends readonly unknown[]
 		? never
-		: T extends Record<string, unknown>
+		: T extends object // not `Record<string, unknown>`: an `interface` has no index signature
 			? string extends keyof T
 				? Join<P, string>
 				: {

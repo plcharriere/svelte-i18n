@@ -3,7 +3,16 @@
 	import { setupI18n } from './client.svelte.ts';
 	import type { I18nPageData } from './types.ts';
 
-	const read = () => (page.data as { i18n: I18nPageData }).i18n;
+	const read = () => {
+		const i18n = (page.data as { i18n?: I18nPageData }).i18n;
+		if (!i18n) {
+			throw new Error(
+				'[svelte-i18n] <I18n /> found no `i18n` in the page data. Return ' +
+					'`{ i18n: getI18nPageData(event) }` from the root +layout.server.ts load.'
+			);
+		}
+		return i18n;
+	};
 	const seo = $derived(read().seo);
 
 	setupI18n(read);

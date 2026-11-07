@@ -582,3 +582,141 @@ describe('svelteI18n plugin — handleHotUpdate', () => {
 		expect(fn({ file: join(root, 'src/locales-admin/en.ts') })).toBeUndefined();
 	});
 });
+
+describe('svelteI18n plugin — calls and imports it used to miss', () => {
+	const scan = (extra: Record<string, unknown> = {}) => {
+		const warnings: string[] = [];
+		const plugin = svelteI18n();
+		(plugin.configResolved as (cfg: unknown) => void)({
+			root,
+			logger: { warn: (msg: string) => warnings.push(msg) },
+			...extra
+		});
+		(plugin.buildStart as () => void)();
+		return { routes: getManifest(plugin).routes, warnings };
+	};
+
+	it('follows aliases given in another file: a renamed t, a default import, a renamed translator', () => {
+		file(
+			'src/i18n.ts',
+			"import { createI18n } from 'x';\nexport const { t: translate, translator: tl } = createI18n({ locales: {} });"
+		);
+		file(
+			'src/routes/+page.svelte',
+			"<script>import { translate } from '../i18n';</script>\n<h1>{translate('home.title')}</h1>"
+		);
+		file(
+			'src/routes/b/+page.svelte',
+			"<script>import i18n, { t as tr } from '$lib/i18n';</script>\n<h1>{tr('b.title')}</h1>"
+		);
+		file(
+			'src/routes/c/+page.ts',
+			"import { tl } from '../../i18n';\nexport const load = async ({ parent }) => { const tr = tl(await parent()); return { title: tr('c.title') }; };"
+		);
+		file('src/routes/c/+page.svelte', '<p>c</p>');
+		const { routes } = scan();
+		expect(routes['/']).toEqual(['home.title']);
+		expect(routes['/b']).toEqual(['b.title']);
+		expect(routes['/c']).toEqual(['c.title']);
+	});
+
+	it('ships everything for arguments it cannot read, whatever they start with', () => {
+		for (const arg of ["(ok ? 'a.x' : 'a.y')", "!ok ? 'b.x' : 'b.y'", "[...parts].join('.')"]) {
+			file('src/routes/+page.svelte', `<script>import { t } from '$lib/i18n';</script><p>{t(${arg})}</p>`);
+			expect(scan().routes['/'], arg).toEqual(['*']);
+		}
+	});
+
+	it('reads the prefix of a template whose interpolation spans lines', () => {
+		file(
+			'src/routes/+page.svelte',
+			"<script>import { t } from '$lib/i18n';</script>\n<p>{t(`errors.${\n  s === 404 ? 'notFound' : 'generic'\n}`)}</p>"
+		);
+		expect(scan().routes['/']).toEqual(['errors.*']);
+	});
+
+	it("doesn't take `//` inside a string for a comment", () => {
+		file(
+			'src/routes/+page.svelte',
+			"<script>import { t } from '$lib/i18n'; const sep = ' // '; const label = t(k);</script>"
+		);
+		expect(scan().routes['/']).toEqual(['*']);
+	});
+
+	it('follows pattern aliases, as SvelteKit makes them for `$c/*`', () => {
+		file('src/components/Card.svelte', "<script>t('card.title');</script>");
+		file('src/routes/+page.svelte', "<script>import Card from '$c/Card.svelte';</script>");
+		const alias = [{ find: /^\$c\/(.+)$/, replacement: `${join(root, 'src/components')}/$1` }];
+		expect(scan({ resolve: { alias } }).routes['/']).toEqual(['card.title']);
+	});
+
+	it('follows import() in markup, and ships everything for import.meta.glob', () => {
+		file('src/lib/Heavy.svelte', "<p>{t('heavy.title')}</p>");
+		file('src/lib/widgets/Chart.svelte', "<p>{t('widgets.chart')}</p>");
+		file(
+			'src/routes/+page.svelte',
+			"{#await import('$lib/Heavy.svelte') then { default: Heavy }}<Heavy />{/await}"
+		);
+		file(
+			'src/routes/w/+page.svelte',
+			"<script>const mods = import.meta.glob('$lib/widgets/*.svelte', { eager: true });</script>"
+		);
+		const { routes, warnings } = scan();
+		expect(routes['/']).toEqual(['heavy.title']);
+		expect(routes['/w']).toEqual(['*']);
+		expect(warnings[0]).toContain("doesn't follow import.meta.glob");
+	});
+
+	it('scans layout resets naming a group with a dot', () => {
+		file('src/routes/(app.v2)/x/+layout@(app.v2).svelte', "<script>t('x.layout');</script>");
+		file('src/routes/(app.v2)/x/y/+page.svelte', "<script>t('y.page');</script>");
+		expect(scan().routes['/(app.v2)/x/y']).toEqual(['x.layout', 'y.page']);
+	});
+
+	it('stays fast on a large app: 200 routes sharing 200 components (was ~2 s)', () => {
+		const barrel: string[] = [];
+		for (let i = 0; i < 200; i++) {
+			file(
+				`src/lib/c/C${i}.svelte`,
+				`<script>import { u } from '$lib/u/u${i % 20}'; import { v } from '../v';</script>{t('c.k${i}')}`
+			);
+			barrel.push(`export { default as C${i} } from './c/C${i}.svelte';`);
+		}
+		for (let i = 0; i < 20; i++) file(`src/lib/u/u${i}.ts`, "import { v } from '../v'; export const u = 1;");
+		file('src/lib/v.ts', 'export const v = 1;');
+		file('src/lib/index.ts', barrel.join('\n'));
+		file('src/routes/+layout.svelte', "<script>import * as L from '$lib';</script>");
+		for (let i = 0; i < 200; i++) file(`src/routes/r${i}/+page.svelte`, `{t('p.k${i}')}`);
+		const start = performance.now();
+		const { routes } = scan();
+		expect(performance.now() - start).toBeLessThan(1000);
+		expect(routes['/r7']).toHaveLength(201);
+	});
+});
+
+describe('svelteI18n plugin — dev reload of JSON locales', () => {
+	it('sends the new dictionary when a .json locale changes', async () => {
+		file('src/routes/+page.svelte', "<script>t('a');</script>");
+		file('src/locales/en.json', '{"a":"x"}');
+		const plugin = svelteI18n();
+		(plugin.configResolved as (cfg: { root: string }) => void)({ root });
+		const handlers: Record<string, (f: string) => Promise<void>> = {};
+		const sent: { event?: string; data?: unknown }[] = [];
+		(plugin.configureServer as (s: unknown) => void)({
+			watcher: { on: (ev: string, fn: (f: string) => Promise<void>) => (handlers[ev] = fn) },
+			ws: { send: (m: { event?: string }) => sent.push(m) },
+			moduleGraph: {
+				getModuleById: () => undefined,
+				getModulesByFile: () => undefined,
+				invalidateModule: () => {}
+			},
+			ssrLoadModule: async () => ({ default: { a: 'y' } })
+		});
+		await handlers.change(join(root, 'src/locales/en.json'));
+		expect(sent).toContainEqual({
+			type: 'custom',
+			event: 'svelte-i18n:locale-changed',
+			data: { code: 'en', dict: { a: 'y' } }
+		});
+	});
+});

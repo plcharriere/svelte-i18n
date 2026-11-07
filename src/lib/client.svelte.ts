@@ -28,8 +28,7 @@ function primeChain(data: I18nPageData): void {
 }
 
 /** Called by <I18n />: adopt each page's locale and dictionaries, and keep the document in step. */
-export function setupI18n(source: I18nPageData | (() => I18nPageData)): void {
-	const read = typeof source === 'function' ? source : () => source;
+export function setupI18n(read: () => I18nPageData): void {
 	if (typeof window === 'undefined') return;
 
 	const initial = read();

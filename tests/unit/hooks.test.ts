@@ -5,7 +5,7 @@ import {
 	clearDictionaryCache,
 	primeDictionary
 } from '../../src/lib/dictionary.ts';
-import { createI18nHandle } from '../../src/lib/hooks.ts';
+import { createI18nHandle, getI18nPageData } from '../../src/lib/hooks.ts';
 
 function makeCookies(initial: Record<string, string> = {}): Cookies {
 	const store = new Map(Object.entries(initial));
@@ -267,6 +267,17 @@ describe('createI18nHandle — path mode', () => {
 		expect(transformedHtml).toContain('<a\nhref="/fr/multi-line" data-i18n-href="/multi-line">');
 		expect(transformedHtml).toContain('<form action="/fr/f" data-i18n-action="/f">');
 		expect(transformedHtml).toContain('<a href="/fr/inner" data-i18n-href="/inner">');
+	});
+
+	it("localizes hrefs with an apostrophe, which Svelte doesn't escape", async () => {
+		setPathConfig();
+		const { transformedHtml } = await callHandle(
+			makeEvent('http://x/fr/about'),
+			`<a href="/l'equipe">a</a><a href='/say"hi"'>b</a>`
+		);
+		expect(transformedHtml).toBe(
+			`<a href="/fr/l'equipe" data-i18n-href="/l'equipe">a</a><a href='/fr/say"hi"' data-i18n-href='/say"hi"'>b</a>`
+		);
 	});
 
 	it('does not rewrite anchors when the active locale is the default', async () => {
@@ -631,5 +642,43 @@ describe('createI18nHandle — redirects keep the active locale (path mode)', ()
 		const payload = json({ type: 'data', nodes: [] });
 		const res = await run('http://x/fr/account', payload, { data: true });
 		expect(res).toBe(payload);
+	});
+});
+
+describe('getI18nPageData', () => {
+	const tracked = () => {
+		const url = new URL('http://x/fr/cart?q=1');
+		const reads: string[] = [];
+		const pathname = url.pathname;
+		Object.defineProperty(url, 'pathname', { get: () => (reads.push('pathname'), pathname) });
+		return { url, reads };
+	};
+	const locals = { i18n: { locale: 'fr', rtl: false, dictionaries: { fr: {} } } } as never;
+
+	it('returns the locals data with SEO links, reading url so the load re-runs', () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {} } })
+		);
+		const { url, reads } = tracked();
+		const data = getI18nPageData({ locals, url });
+		expect(data.locale).toBe('fr');
+		expect(data.dictionaries).toEqual({ fr: {} });
+		expect(data.seo?.canonical).toBe('http://x/fr/cart');
+		expect(reads.length).toBeGreaterThan(0);
+	});
+
+	it('still reads url with seo: false', () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', seo: false, locales: { en: {}, fr: {} } })
+		);
+		const { url, reads } = tracked();
+		expect(getI18nPageData({ locals, url }).seo).toBeUndefined();
+		expect(reads.length).toBeGreaterThan(0);
+	});
+
+	it('throws a setup error without the handle', () => {
+		expect(() => getI18nPageData({ locals: {} as never, url: new URL('http://x/') })).toThrow(
+			/createI18nHandle/
+		);
 	});
 });

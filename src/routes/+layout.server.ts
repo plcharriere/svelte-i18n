@@ -1,11 +1,4 @@
-import { getSeoLinks } from '$lib';
+import { getI18nPageData } from '$lib/server';
 import type { LayoutServerLoad } from './$types';
 
-export const load: LayoutServerLoad = ({ locals, url }) => {
-	return {
-		i18n: {
-			...locals.i18n,
-			seo: getSeoLinks({ url, locale: locals.i18n.locale })
-		}
-	};
-};
+export const load: LayoutServerLoad = (event) => ({ i18n: getI18nPageData(event) });

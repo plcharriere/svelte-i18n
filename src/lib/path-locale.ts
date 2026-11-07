@@ -55,8 +55,18 @@ export function localizePath(
 	config: ResolvedI18nConfig,
 	trailingSlash = false
 ): string {
+	if (code === config.defaultLocale) return rest || config.base + '/';
+	return prefixPath(rest, code, config, trailingSlash);
+}
+
+/** `rest` with `code`'s prefix, the default locale's included (`/en/about`). See `localizePath`. */
+export function prefixPath(
+	rest: string,
+	code: LocaleCode,
+	config: ResolvedI18nConfig,
+	trailingSlash = false
+): string {
 	const { base } = config;
-	if (code === config.defaultLocale) return rest || base + '/';
 	if (base && !isUnderBase(rest, base)) return rest;
 	const prefix = `${base}/${code}`;
 	const after = base ? rest.slice(base.length) : rest;
@@ -112,9 +122,9 @@ export function localizeLink(
 	if (value.charCodeAt(0) !== 47 || value.charCodeAt(1) === 47) return undefined; // '/', not '//'
 	const [path, suffix] = splitHref(value);
 	if (config.base && !isUnderBase(path, config.base)) return undefined; // not the app's
-	const { code: existing, rest } = extractPathLocale(path, config);
-	if (original !== null && (existing ? rest + suffix : value) === original) {
-		// Ours, possibly localized for another locale (or reset to the original by hydration).
+	const existing = extractPathLocale(path, config).code;
+	// Ours: the original localized for some locale, or reset to the original by hydration.
+	if (original !== null && localizeHref(original, existing ?? config.defaultLocale, config) === value) {
 		const target = localizeHref(original, code, config);
 		return { value: target, original: target === original ? null : original };
 	}
