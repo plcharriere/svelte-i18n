@@ -12,9 +12,10 @@ import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
 // --- Links -------------------------------------------------------------------------------------
 
-// A root-relative `href` / `action` attribute anywhere in the HTML. Case-sensitive: Svelte emits
-// lowercase attribute names, and the `i` flag would more than double the scan time.
-const LINK_ATTR_RE = /\s(href|action)=(["'])(\/[^"']*)\2/g;
+// A root-relative (`/about`) or dot-relative (`./about`, `../about`) `href` / `action` attribute
+// anywhere in the HTML. Case-sensitive: Svelte emits lowercase attribute names, and the `i` flag
+// would more than double the scan time.
+const LINK_ATTR_RE = /\s(href|action)=(["'])(\/[^"']*|\.\.?(?:\/[^"']*)?)\2/g;
 const QUOTED_RE = /"[^"]*"|'[^']*'/g;
 const SKIP_HINT_RE = /data-i18n-|download|external/;
 const DOWNLOAD_ATTR_RE = /\sdownload(?=[\s=>/]|$)/i;
@@ -30,21 +31,30 @@ const TAG_REST_RE = /[^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/y;
  * switch. Anchors with `download` or `rel="external"` are skipped: they point at files or other
  * apps, which reroute never serves under a locale prefix (`/fr/brochure.pdf` would 404).
  *
- * Work is proportional to the links, not the page: scan for root-relative `href=` / `action=`
+ * With `pagePath` (the URL path being rendered), `./x` and `../x` values are resolved against it
+ * first. That's what SvelteKit's `resolve()` and `base` produce while rendering (`paths.relative`,
+ * the default), counting the locale segment: `../about` on `/fr/cart` is `/about`. A value that
+ * resolves inside the locale is kept as written; one that leaves it is replaced by the localized
+ * absolute path. In the browser, `resolve()` returns absolute paths, which the client localizes.
+ *
+ * Work is proportional to the links, not the page: scan for root- or dot-relative `href=` / `action=`
  * attributes, then check each one sits inside an `<a>` / `<form>` tag by stepping back to its `<`
  * (Svelte escapes `<` in attribute values) and forward to the tag's `>`.
  */
 export function rewriteLinks(
 	html: string,
 	code: LocaleCode,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig,
+	pagePath?: string
 ): string {
 	let out = '';
 	let copied = 0;
+	let dir: string[] | undefined;
 	LINK_ATTR_RE.lastIndex = 0;
 	for (let m = LINK_ATTR_RE.exec(html); m; m = LINK_ATTR_RE.exec(html)) {
 		const [match, attrName, quote, value] = m;
-		if (value.charCodeAt(1) === 47) continue; // protocol-relative `//host/…`
+		const relative = value.charCodeAt(0) === 46; // '.'
+		if (relative ? pagePath === undefined : value.charCodeAt(1) === 47) continue; // `//host/…`
 		const isAnchor = attrName === 'href';
 		const tagName = isAnchor ? 'a' : 'form';
 		const tagStart = html.lastIndexOf('<', m.index);
@@ -61,8 +71,13 @@ export function rewriteLinks(
 		if (SKIP_HINT_RE.test(tag)) {
 			if (tag.includes(marker) || (isAnchor && isFileLink(tag))) continue;
 		}
-		const next = localizeLink(value, null, code, config);
-		if (!next || next.original === null || next.value === value) continue;
+		let target = value;
+		if (relative) {
+			dir ??= pagePath!.split('/').slice(1, -1); // `/fr/shop` → ['fr']
+			target = resolveDotPath(value, dir, pagePath!);
+		}
+		const next = localizeLink(target, null, code, config);
+		if (!next || next.original === null || next.value === target) continue;
 		out +=
 			html.slice(copied, m.index) +
 			`${match.charAt(0)}${attrName}=${quote}${next.value}${quote} ${marker}=${quote}${next.original}${quote}`;
@@ -70,6 +85,31 @@ export function rewriteLinks(
 		LINK_ATTR_RE.lastIndex = tagEnd;
 	}
 	return copied === 0 ? html : out + html.slice(copied);
+}
+
+/**
+ * Resolve a `./x` / `../x` value against the page's directory segments, as the browser would. A
+ * string walk instead of `new URL()`, which costs several times more per link; values with dot
+ * segments past the leading ones (`./a/../b`) take the `URL` route.
+ */
+function resolveDotPath(value: string, dir: string[], pagePath: string): string {
+	let i = 0;
+	let up = 0;
+	for (;;) {
+		if (value.startsWith('./', i)) i += 2;
+		else if (value.startsWith('../', i)) (i += 3), up++;
+		else if (i === value.length - 1 && value.charCodeAt(i) === 46) i += 1; // `.`
+		else if (i === value.length - 2 && value.startsWith('..', i)) (i += 2), up++;
+		else break;
+	}
+	const rest = value.slice(i);
+	if (rest.includes('/.')) {
+		const url = new URL(value, `http://h${pagePath}`);
+		return url.pathname + url.search + url.hash;
+	}
+	let path = '/';
+	for (let s = 0; s < dir.length - up; s++) path += dir[s] + '/';
+	return path + rest;
 }
 
 /** Whitespace, `/` or `>`: the character after a complete tag name. */
@@ -161,6 +201,7 @@ export function localizeLocation(
 	}
 	if (target.origin !== requestUrl.origin) return undefined;
 	if (extractPathLocale(target.pathname, config).code) return undefined;
-	const localized = localizeHref(`${target.pathname}${target.search}${target.hash}`, code, config);
-	return `${target.origin}${localized}`;
+	const path = `${target.pathname}${target.search}${target.hash}`;
+	const localized = localizeHref(path, code, config);
+	return localized === path ? undefined : `${target.origin}${localized}`;
 }

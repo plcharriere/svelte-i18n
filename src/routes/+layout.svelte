@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { asset, resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { I18n } from '$lib';
 	import { t } from '../i18n';
@@ -13,7 +14,7 @@
 </script>
 
 <svelte:head>
-	<link rel="icon" href="/favicon.svg" />
+	<link rel="icon" href={asset('/favicon.svg')} />
 	<meta name="description" content={t('home.tagline')} />
 </svelte:head>
 
@@ -21,15 +22,15 @@
 
 <header class="site-header">
 	<div class="header-inner">
-		<a class="brand" href="/">@plcharriere/svelte-i18n</a>
+		<a class="brand" href={resolve('/')}>@plcharriere/svelte-i18n</a>
 		<nav class="site-nav" aria-label="Main">
-			<a href="/" class:active={isActive('/')} aria-current={isActive('/') ? 'page' : undefined}>{t('nav.home')}</a>
-			<a href="/cart" class:active={isActive('/cart')} aria-current={isActive('/cart') ? 'page' : undefined}>{t('nav.cart')}</a>
-			<a href="/formatting" class:active={isActive('/formatting')} aria-current={isActive('/formatting') ? 'page' : undefined}>{t('nav.formatting')}</a>
-			<a href="/ordinals" class:active={isActive('/ordinals')} aria-current={isActive('/ordinals') ? 'page' : undefined}>{t('nav.ordinals')}</a>
-			<a href="/reactivity" class:active={isActive('/reactivity')} aria-current={isActive('/reactivity') ? 'page' : undefined}>{t('nav.reactivity')}</a>
-			<a href="/seo" class:active={isActive('/seo')} aria-current={isActive('/seo') ? 'page' : undefined}>{t('nav.seo')}</a>
-			<a href="/inspect" class:active={isActive('/inspect')} aria-current={isActive('/inspect') ? 'page' : undefined}>{t('nav.inspect')}</a>
+			<a href={resolve('/')} class:active={isActive('/')} aria-current={isActive('/') ? 'page' : undefined}>{t('nav.home')}</a>
+			<a href={resolve('/cart')} class:active={isActive('/cart')} aria-current={isActive('/cart') ? 'page' : undefined}>{t('nav.cart')}</a>
+			<a href={resolve('/formatting')} class:active={isActive('/formatting')} aria-current={isActive('/formatting') ? 'page' : undefined}>{t('nav.formatting')}</a>
+			<a href={resolve('/ordinals')} class:active={isActive('/ordinals')} aria-current={isActive('/ordinals') ? 'page' : undefined}>{t('nav.ordinals')}</a>
+			<a href={resolve('/reactivity')} class:active={isActive('/reactivity')} aria-current={isActive('/reactivity') ? 'page' : undefined}>{t('nav.reactivity')}</a>
+			<a href={resolve('/seo')} class:active={isActive('/seo')} aria-current={isActive('/seo') ? 'page' : undefined}>{t('nav.seo')}</a>
+			<a href={resolve('/inspect')} class:active={isActive('/inspect')} aria-current={isActive('/inspect') ? 'page' : undefined}>{t('nav.inspect')}</a>
 		</nav>
 		<div class="header-links">
 			<a

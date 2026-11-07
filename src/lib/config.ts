@@ -1,3 +1,7 @@
+// `base` is deprecated in favour of `resolve()`, which only exists since SvelteKit 2.26 and
+// returns relative paths while rendering. `base` is too, but only during the synchronous render
+// call, which never evaluates a module: read here, at import, it is always the absolute base.
+import { base as appBase } from '$app/paths';
 import { intlLocale } from './intl-locale.ts';
 import type {
 	I18nConfig,
@@ -9,6 +13,7 @@ import type {
 	ResolvedLocaleDefinition
 } from './types.ts';
 const DEFAULT_LOCALE_FALLBACK = 'en';
+const APP_BASE: string = appBase;
 
 function inheritField<T>(
 	code: LocaleCode,
@@ -86,7 +91,8 @@ export function normalizeConfig<L extends LocalesMap>(
 		seo: config.seo ?? true,
 		syncTabs: config.syncTabs ?? true,
 		syncChannel: config.syncChannel ?? 'svelte-i18n',
-		warnings: config.warnings ?? true
+		warnings: config.warnings ?? true,
+		base: APP_BASE
 	};
 }
 

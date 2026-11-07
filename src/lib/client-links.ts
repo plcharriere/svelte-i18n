@@ -2,6 +2,7 @@ import type { BeforeNavigate } from '@sveltejs/kit';
 import {
 	extractPathLocale,
 	isExternalRel,
+	isUnderBase,
 	localizeLink,
 	localizePath,
 	LOCALIZED_ACTION_ATTR,
@@ -127,6 +128,7 @@ export function localizedNavigationTarget(
 		return undefined;
 	}
 	const { pathname, search, hash } = nav.to.url;
+	if (config.base && !isUnderBase(pathname, config.base)) return undefined; // not the app's
 	if (extractPathLocale(pathname, config).code) return undefined;
 	if (active === config.defaultLocale) return undefined;
 	return `${localizePath(pathname, active, config)}${search}${hash}`;

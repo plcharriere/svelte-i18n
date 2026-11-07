@@ -4,7 +4,7 @@ import { getCurrentConfig, hasLocale } from './config.ts';
 import { setActiveCode } from './client.svelte.ts';
 import { suspendInterception } from './intercept.ts';
 import { setLoadingLocale } from './loading.svelte.ts';
-import { extractPathLocale, localizePath, splitHref } from './path-locale.ts';
+import { extractPathLocale, hasTrailingSlash, localizePath, splitHref } from './path-locale.ts';
 import { domainForLocale } from './resolver.ts';
 import { getActiveLocale } from './active-locale.ts';
 import { warn } from './warnings.ts';
@@ -39,6 +39,8 @@ export function getLocales(): LocaleInfo[] {
  *   locale has no domain of its own).
  * Use it where the library can't localize for you without loss: `goto(localizeHref('/x'), opts)`
  * keeps `opts`, `window.open()`, links in emails or copied to the clipboard.
+ * Under `paths.base`, `href` includes the base, as for `goto` and `<a href>`:
+ * `localizeHref(resolve('/x'))` is `/app/fr/x`; a path outside the base is returned as-is.
  */
 export function localizeHref(href: string, locale?: LocaleCode): string {
 	const config = getCurrentConfig();
@@ -83,7 +85,7 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			const current = window.location.pathname;
 			const { rest } = extractPathLocale(current, config);
 			// Keep a locale root's trailing slash if the current URL has one (`trailingSlash: 'always'`).
-			const trailingSlash = current.length > 1 && current.endsWith('/');
+			const trailingSlash = hasTrailingSlash(current, config);
 			const target = `${localizePath(rest, code, config, trailingSlash)}${window.location.search}${window.location.hash}`;
 			const release = suspendInterception();
 			try {

@@ -98,6 +98,8 @@ export type ResolvedI18nConfig = {
 	syncTabs: boolean;
 	syncChannel: string;
 	warnings: boolean;
+	/** SvelteKit's `paths.base` (`''` or `/app`): path-mode URLs put the locale after it. */
+	base: string;
 };
 
 export type SeoLinks = {

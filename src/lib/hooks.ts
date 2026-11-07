@@ -102,7 +102,7 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 					transformPageChunk: ({ html, done }) => {
 						if (!done) return html;
 						const out = html.replace('%locale%', code).replace('%dir%', dir);
-						return localized ? rewriteLinks(out, code, config) : out;
+						return localized ? rewriteLinks(out, code, config, event.url.pathname) : out;
 					}
 				})
 			);

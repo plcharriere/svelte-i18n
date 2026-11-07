@@ -1,12 +1,19 @@
 import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
+/**
+ * Split a path-mode URL path into its locale and the same path without it: `/fr/about` →
+ * `{ code: 'fr', rest: '/about' }`. Under `paths.base` the locale follows the base
+ * (`/app/fr/about` → `/app/about`) and paths outside the base have no locale.
+ */
 export function extractPathLocale(
 	pathname: string,
 	config: ResolvedI18nConfig
 ): { code: LocaleCode | undefined; rest: string } {
 	// Index-based (no regex, no intermediate strings): this runs for every request (reroute,
 	// handle) and for every link the SSR rewrite and the client localize.
-	let start = 0;
+	const { base } = config;
+	if (base && !isUnderBase(pathname, base)) return { code: undefined, rest: pathname };
+	let start = base.length;
 	while (pathname.charCodeAt(start) === 47) start++; // '/'
 	const slash = pathname.indexOf('/', start);
 	const end = slash === -1 ? pathname.length : slash;
@@ -15,7 +22,23 @@ export function extractPathLocale(
 	if (!code) return { code: undefined, rest: pathname };
 	let restStart = end;
 	while (pathname.charCodeAt(restStart) === 47) restStart++;
-	return { code, rest: '/' + pathname.slice(restStart) };
+	return { code, rest: base + '/' + pathname.slice(restStart) };
+}
+
+/** Whether `pathname` is `base` or below it (`/app`, `/app/x`; not `/apple`). */
+export function isUnderBase(pathname: string, base: string): boolean {
+	return (
+		pathname.startsWith(base) &&
+		(pathname.length === base.length || pathname.charCodeAt(base.length) === 47)
+	);
+}
+
+/**
+ * Whether a path-mode URL path ends with a slash the app chose (`trailingSlash: 'always'`), as
+ * opposed to the one SvelteKit always gives the root (`/`, or `/app/` under `paths.base`).
+ */
+export function hasTrailingSlash(pathname: string, config: ResolvedI18nConfig): boolean {
+	return pathname.endsWith('/') && pathname !== config.base + '/';
 }
 
 /**
@@ -23,6 +46,8 @@ export function extractPathLocale(
  * unprefixed. A locale root is `/fr`, not `/fr/`, matching SvelteKit's default
  * `trailingSlash: 'never'` (which would 308 `/fr/` → `/fr`). Pass `trailingSlash: true` to get
  * `/fr/` instead, e.g. when mirroring a URL the server already served with a trailing slash.
+ * Under `paths.base` the prefix goes after the base (`/app/about` → `/app/fr/about`), and paths
+ * outside the base are not the app's: they are returned unchanged.
  */
 export function localizePath(
 	rest: string,
@@ -30,10 +55,13 @@ export function localizePath(
 	config: ResolvedI18nConfig,
 	trailingSlash = false
 ): string {
-	if (code === config.defaultLocale) return rest || '/';
-	const prefix = `/${code}`;
-	if (!rest || rest === '/') return trailingSlash ? `${prefix}/` : prefix;
-	return prefix + rest;
+	const { base } = config;
+	if (code === config.defaultLocale) return rest || base + '/';
+	if (base && !isUnderBase(rest, base)) return rest;
+	const prefix = `${base}/${code}`;
+	const after = base ? rest.slice(base.length) : rest;
+	if (!after || after === '/') return trailingSlash ? `${prefix}/` : prefix;
+	return prefix + after;
 }
 
 /** Split a root-relative href into its path and its `?query#hash` suffix. */
@@ -83,6 +111,7 @@ export function localizeLink(
 ): { value: string; original: string | null } | undefined {
 	if (value.charCodeAt(0) !== 47 || value.charCodeAt(1) === 47) return undefined; // '/', not '//'
 	const [path, suffix] = splitHref(value);
+	if (config.base && !isUnderBase(path, config.base)) return undefined; // not the app's
 	const { code: existing, rest } = extractPathLocale(path, config);
 	if (original !== null && (existing ? rest + suffix : value) === original) {
 		// Ours, possibly localized for another locale (or reset to the original by hydration).

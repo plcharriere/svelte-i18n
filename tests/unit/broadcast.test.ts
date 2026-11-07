@@ -78,7 +78,8 @@ function makeConfig(
 		seo: true,
 		syncTabs: overrides.syncTabs ?? true,
 		syncChannel: overrides.syncChannel ?? 'svelte-i18n',
-		warnings: true
+		warnings: true,
+		base: ''
 	};
 }
 

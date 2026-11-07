@@ -1,4 +1,4 @@
-import { extractPathLocale, localizePath } from './path-locale.ts';
+import { extractPathLocale, hasTrailingSlash, localizePath } from './path-locale.ts';
 import { getCurrentConfig } from './config.ts';
 import { getActiveLocale } from './active-locale.ts';
 import { domainForLocale } from './resolver.ts';
@@ -28,7 +28,7 @@ export function getSeoLinks(options?: {
 	const canonicalPath = stripLocaleFromPath(url.pathname, config);
 	// A locale root the server served with a trailing slash (`/fr/`, under `trailingSlash:
 	// 'always'`) keeps it, so canonical/alternates match the URL that actually renders.
-	const trailingSlash = url.pathname.length > 1 && url.pathname.endsWith('/');
+	const trailingSlash = hasTrailingSlash(url.pathname, config);
 
 	const href = (code: string) =>
 		buildLocaleHref(url, canonicalPath, code, config, trailingSlash);

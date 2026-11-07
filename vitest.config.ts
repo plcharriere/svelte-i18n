@@ -9,6 +9,7 @@ export default defineConfig({
 	resolve: {
 		alias: {
 			'$app/navigation': stub('app-navigation.ts'),
+			'$app/paths': stub('app-paths.ts'),
 			'$app/state': stub('app-state.svelte.ts')
 		}
 	},

@@ -184,6 +184,8 @@ Requirements for path mode:
 - An unprefixed client navigation that no link covered (`goto('/x')`) must be re-issued in the active locale. The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves and keep their `goto()` options.
 - Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle.
 - A locale root must be built without a trailing slash (`/fr`), matching SvelteKit's default `trailingSlash`.
+- Under SvelteKit's `paths.base`, the locale must be the first segment after the base (`/app/fr/about`), read from SvelteKit without extra configuration. Links, redirects, SEO links and `localizeHref()` must take and return paths that include the base, as SvelteKit's own `goto` and `redirect` do, and must leave paths outside the base unchanged.
+- Server-rendered `./` and `../` values (what SvelteKit's `resolve()` and `base` produce while rendering with `paths.relative`) must be resolved against the page URL and localized when they leave the active locale.
 
 ### Cookie Mode
 
