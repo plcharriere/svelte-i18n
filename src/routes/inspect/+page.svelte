@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import type { Dictionary, I18nPageData } from '$lib';
+	import type { Dictionary, I18nPageData } from '#lib';
 	import LocaleSwitcher from '../../LocaleSwitcher.svelte';
 	import { pageTitle } from '../../page-title';
 	import { getCurrentLocale, t } from '../../i18n';

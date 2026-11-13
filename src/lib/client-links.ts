@@ -1,4 +1,4 @@
-import type { BeforeNavigate } from '@sveltejs/kit';
+import type { BeforeNavigate } from '$app/navigation';
 import {
 	extractPathLocale,
 	isExternalRel,
@@ -107,7 +107,8 @@ function rewriteLink(
 /**
  * Where an unprefixed `goto('/x')` should go instead, to stay in the active locale, or
  * `undefined` to let the navigation through. It's re-issued without its options (see
- * `localizeHref`). Other navigations go through as they are:
+ * `localizeHref`). Other navigations go through as they are, shallow ones included (they only
+ * change history state):
  * - Links are already localized in the DOM, so an unprefixed one is meant that way, such as a
  *   language switcher's `<a href>` to the default locale's URL.
  * - Back/forward follows the history entry: re-prefixing would cancel the pop and push a new entry,
@@ -115,11 +116,11 @@ function rewriteLink(
  * @internal exported for tests
  */
 export function localizedNavigationTarget(
-	nav: Pick<BeforeNavigate, 'type' | 'to'>,
+	nav: Pick<BeforeNavigate, 'type' | 'to'> & { shallow?: boolean },
 	active: LocaleCode,
 	config: ResolvedI18nConfig
 ): string | undefined {
-	if (config.mode !== 'path' || nav.type !== 'goto' || !nav.to) return undefined;
+	if (config.mode !== 'path' || nav.type !== 'goto' || nav.shallow || !nav.to) return undefined;
 	if (active === config.defaultLocale) return undefined;
 	if (typeof window !== 'undefined' && nav.to.url.origin !== window.location.origin) {
 		return undefined;

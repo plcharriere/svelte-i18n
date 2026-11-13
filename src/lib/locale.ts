@@ -1,4 +1,4 @@
-import { goto, invalidateAll } from '$app/navigation';
+import { goto, refreshAll } from '$app/navigation';
 import { getCookieBroadcastChannel } from './broadcast.ts';
 import { getCurrentConfig, hasLocale } from './config.ts';
 import { setActiveCode } from './client.svelte.ts';
@@ -101,7 +101,7 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			const target = `${localizePath(rest, code, config, trailingSlash)}${window.location.search}${window.location.hash}`;
 			const release = suspendInterception();
 			try {
-				await goto(target, { invalidateAll: true });
+				await goto(target, { refreshAll: true });
 			} finally {
 				release();
 			}
@@ -135,11 +135,11 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			if (url.searchParams.has('lang')) {
 				url.searchParams.delete('lang');
 				await goto(url.pathname + url.search + url.hash, {
-					replaceState: true,
-					invalidateAll: true
+					replace: true,
+					refreshAll: true
 				});
 			} else {
-				await invalidateAll();
+				await refreshAll();
 			}
 		} finally {
 			if (token === switchToken) setLoadingLocale(undefined);

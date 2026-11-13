@@ -1,27 +1,14 @@
-import { invalidateAll } from '$app/navigation';
-import { hasLocale, peekCurrentConfig } from './config.ts';
-import { primeDictionary } from './dictionary.ts';
+import { refreshAll } from '$app/navigation';
 import { bumpTranslationRevision } from './t.svelte.ts';
-import type { Dictionary, LocaleCode } from './types.ts';
 
-/** Dev only: apply the Vite plugin's live-reload events (see plugin.ts). */
+/**
+ * Dev only: the Vite plugin reports a changed locale file, or a route whose keys changed. Either
+ * way the server has the new dictionaries, so refetch the page data that carries them, then
+ * re-render the translations. No page reload, so component state is kept.
+ */
 export function listenForDevReloads(): void {
 	if (!import.meta.hot) return;
-	import.meta.hot.on('svelte-i18n:locale-changed', (payload: unknown) => {
-		const { code, dict } = (payload ?? {}) as { code?: LocaleCode; dict?: Dictionary };
-		if (!code || !dict) return;
-		const config = peekCurrentConfig();
-		if (!config || !hasLocale(config, code)) {
-			// Not a locale file (a helper under the locales dir that locale files import): the
-			// server dropped its dictionary cache, so refetch page data and re-render.
-			invalidateAll().then(bumpTranslationRevision);
-			return;
-		}
-		primeDictionary(code, dict);
-		bumpTranslationRevision();
-	});
-	// A component started (or stopped) using a key: the route's pruned dictionaries changed.
-	import.meta.hot.on('svelte-i18n:manifest-changed', () => {
-		invalidateAll().then(bumpTranslationRevision);
-	});
+	const refresh = () => refreshAll().then(bumpTranslationRevision);
+	import.meta.hot.on('svelte-i18n:locale-changed', refresh);
+	import.meta.hot.on('svelte-i18n:manifest-changed', refresh);
 }

@@ -1,4 +1,4 @@
-import type { I18nLocals } from '$lib/server';
+import type { I18nLocals } from '#lib/server.js';
 
 declare global {
 	namespace App {

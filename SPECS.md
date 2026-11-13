@@ -1,5 +1,7 @@
 # Svelte i18n Specs
 
+Target: SvelteKit 3 and Svelte 5.57.1 or later.
+
 ## 1. Language Identifiers
 
 The library identifies each supported language by a short string code.
@@ -185,7 +187,7 @@ Requirements for path mode:
 - Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle.
 - A locale root must be built without a trailing slash (`/fr`), matching SvelteKit's default `trailingSlash`.
 - Under SvelteKit's `paths.base`, the locale must be the first segment after the base (`/app/fr/about`), read from SvelteKit without extra configuration. Links, redirects, SEO links and `localizeHref()` must take and return paths that include the base, as SvelteKit's own `goto` and `redirect` do, and must leave paths outside the base unchanged.
-- Server-rendered `./` and `../` values (what SvelteKit's `resolve()` and `base` produce while rendering with `paths.relative`) must be resolved against the page URL and localized when they leave the active locale.
+- Server-rendered `./` and `../` values (what SvelteKit's `resolve()` produces while rendering with `paths.relative`) must be resolved against the page URL and localized when they leave the active locale.
 
 ### Cookie Mode
 
@@ -1064,9 +1066,8 @@ The Vite plugin, when installed, must provide a developer-mode hot-swap path for
 
 ### Requirements
 
-- When a file under the locale source directory is modified, the plugin must invalidate the library's server-side dictionary cache for the affected locale.
-- The plugin must deliver the freshly loaded locale dictionary to the browser through a Vite HMR custom event.
-- The browser must apply the new dictionary in place and re-run every reactive `t()` call without a full page reload.
+- When a file under the locale source directory changes, the server must load the new file on its next request: the plugin must leave Vite's server-side update in place.
+- The plugin must tell the browser through a Vite HMR custom event, and suppress the browser's default full reload for locale files.
+- The browser must then refetch its page data, which carries the new dictionaries, and re-run every reactive `t()` call and every load (including those using `translator()`) without a full page reload.
 - Browser state — scroll position, JavaScript state, form inputs — must be preserved across the swap.
-- The plugin must suppress Vite's default full-reload fallback for locale files so that the custom in-place swap runs instead.
-- If a locale file is deleted or fails to re-load, the plugin must not emit a malformed event that leaves the client cache in a silently stale state.
+- When a route's key set changes (a component starts using a key), the server must use the new manifest on its next request and the browser must refetch its page data the same way.

@@ -1,4 +1,4 @@
-import { createI18n } from "$lib";
+import { createI18n } from '#lib';
 
 export const {
 	t,

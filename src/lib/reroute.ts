@@ -1,4 +1,5 @@
-import type { RequestEvent, Reroute } from '@sveltejs/kit';
+import type { RequestEvent } from '@sveltejs/kit';
+import type { Reroute } from '@sveltejs/kit/hooks';
 import { getCurrentConfig } from './config.ts';
 import { extractPathLocale } from './path-locale.ts';
 import type { LocaleCode } from './types.ts';

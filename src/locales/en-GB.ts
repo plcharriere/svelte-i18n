@@ -1,4 +1,4 @@
-import { schema } from '$lib';
+import { schema } from '#lib';
 
 export default schema({
 	common: {

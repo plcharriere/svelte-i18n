@@ -1,10 +1,11 @@
-import type { Cookies, RequestEvent, ResolveOptions } from '@sveltejs/kit';
+import type { Cookies, RequestEvent } from '@sveltejs/kit';
+import type { ResolveOptions } from '@sveltejs/kit/hooks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/navigation', () => ({
 	beforeNavigate: vi.fn(),
 	goto: vi.fn(async () => {}),
-	invalidateAll: vi.fn(async () => {})
+	refreshAll: vi.fn(async () => {})
 }));
 vi.mock('../../src/lib/client.svelte.ts', () => ({
 	setupI18n: () => {},
@@ -228,13 +229,13 @@ describe('the rest of path mode under a base', () => {
 		vi.stubGlobal('window', { location });
 		try {
 			await setLocale('fr');
-			expect(goto).toHaveBeenLastCalledWith('/app/fr?q=1', { invalidateAll: true });
+			expect(goto).toHaveBeenLastCalledWith('/app/fr?q=1', { refreshAll: true });
 			location.pathname = '/app/fr/cart';
 			await setLocale('en');
-			expect(goto).toHaveBeenLastCalledWith('/app/cart?q=1', { invalidateAll: true });
+			expect(goto).toHaveBeenLastCalledWith('/app/cart?q=1', { refreshAll: true });
 			location.pathname = '/app/fr';
 			await setLocale('en');
-			expect(goto).toHaveBeenLastCalledWith('/app/?q=1', { invalidateAll: true });
+			expect(goto).toHaveBeenLastCalledWith('/app/?q=1', { refreshAll: true });
 		} finally {
 			vi.unstubAllGlobals();
 		}

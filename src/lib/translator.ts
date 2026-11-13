@@ -16,7 +16,7 @@ export type Translate = (key: string, params?: Record<string, unknown>) => strin
  * In the browser these loads run before `<I18n />` has the new page's locale and dictionaries, so
  * the global `t()` would answer with the previous page's. This one translates in the data's locale
  * from the data's dictionaries, on the server and in the browser alike. A locale switch re-runs the
- * load (new URL, or `invalidateAll` in cookie mode), so the result stays current.
+ * load (new URL, or `refreshAll` in cookie mode), so the result stays current.
  *
  * `data` is anything carrying the root layout's `i18n`: `await parent()`, or `data` in the root
  * `+layout.ts`.

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { asset, resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { I18n } from '$lib';
+	import { I18n } from '#lib';
 	import { t } from '../i18n';
 	import type { Snippet } from 'svelte';
 
@@ -14,7 +14,7 @@
 </script>
 
 <svelte:head>
-	<link rel="icon" href={asset('/favicon.svg')} />
+	<link rel="icon" href={asset('favicon.svg')} />
 	<meta name="description" content={t('home.tagline')} />
 </svelte:head>
 

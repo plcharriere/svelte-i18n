@@ -10,7 +10,8 @@ export interface SvelteI18nPluginOptions {
 	/** Locale source directory — changes trigger dictionary cache reset +
 	 * live dict swap for translation strings. Defaults to `src/locales`. */
 	localesDir?: string;
-	/** Vite-style aliases for import resolution. `$lib` is included by default. */
+	/** Extra aliases for import resolution. The app's `#` subpath imports (`#lib`) and Vite's
+	 * aliases are already followed. */
 	aliases?: Record<string, string>;
 }
 
@@ -173,11 +174,49 @@ const LAYOUT_FILE_RE = /^\+layout(?:@.*)?\.svelte$|^\+layout\.(?:ts|js)$|^\+erro
 type Alias = { find: string | RegExp; replacement: string };
 
 /**
- * Aliases from Vite's resolved config: SvelteKit puts `$lib` (honoring `kit.files.lib`) and every
- * `kit.alias` entry there, as strings or (for `'$c/*'`-style entries) patterns. Aliases into
- * node_modules (`$app`, `$env`…) are skipped: the scanner only follows the app's own sources.
+ * Aliases from Vite's resolved config: SvelteKit puts every (deprecated) `alias` entry there, as
+ * strings or (for `'$c/*'`-style entries) patterns. Aliases into node_modules (`$app`…) are
+ * skipped: the scanner only follows the app's own sources.
  */
 const aliasRank = ({ find }: Alias) => (typeof find === 'string' ? find.length : -1);
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The `#` subpath imports in the app's package.json (`"#lib/*": "./src/lib/*"`), where SvelteKit 3
+ * apps declare `#lib`. A key without `*` matches only itself; a `*` matches the rest.
+ */
+function subpathImports(root: string): Alias[] {
+	let imports: unknown;
+	try {
+		imports = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).imports;
+	} catch {
+		return [];
+	}
+	if (!imports || typeof imports !== 'object') return [];
+	const out: Alias[] = [];
+	for (const [key, value] of Object.entries(imports)) {
+		const target = importTarget(value);
+		if (!key.startsWith('#') || !target?.startsWith('./')) continue;
+		const [head, tail = ''] = key.split('*');
+		const rest = key.includes('*') ? '(.+)' : '';
+		out.push({
+			find: new RegExp(`^${escapeRegExp(head)}${rest}${escapeRegExp(tail)}$`),
+			replacement: target.replace(/\$/g, '$$$$').replace('*', '$1')
+		});
+	}
+	return out;
+}
+
+/** A subpath import's target: a path, or conditions (`{ "default": … }`), whose first path wins. */
+function importTarget(value: unknown): string | undefined {
+	if (typeof value === 'string') return value;
+	if (!value || typeof value !== 'object') return undefined;
+	for (const condition of Object.values(value)) {
+		const target = importTarget(condition);
+		if (target) return target;
+	}
+	return undefined;
+}
 
 function viteAliases(alias: unknown): Alias[] {
 	const out: Alias[] = [];
@@ -422,35 +461,14 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		manifest = { routes };
 	}
 
-	function invalidateWithImporters(rootId: string): void {
-		if (!server) return;
-		const seen = new Set<string>();
-		const walk = (id: string): void => {
-			if (seen.has(id)) return;
-			seen.add(id);
-			const mod = server!.moduleGraph.getModuleById(id);
-			if (!mod) return;
-			server!.moduleGraph.invalidateModule(mod);
-			for (const importer of mod.importers) {
-				if (importer.id) walk(importer.id);
-			}
-		};
-		walk(rootId);
-	}
-
-	function invalidateManifestModule(): void {
-		for (const id of manifestModuleIds) invalidateWithImporters(id);
-	}
-
-	function invalidateDictionaryModule(): void {
-		for (const manifestId of manifestModuleIds) {
-			const [base, query = ''] = manifestId.split('?');
-			const dictBase = base.replace(
-				/manifest\.(ts|js|mjs|mts)$/,
-				(_, ext: string) => `dictionary.${ext}`
-			);
-			const candidate = query ? `${dictBase}?${query}` : dictBase;
-			invalidateWithImporters(candidate);
+	/** Have the server run the new manifest: SvelteKit's SSR runner reloads it, and what imports
+	 *  it, on the next request. */
+	async function reloadManifest(): Promise<void> {
+		const ssr = server?.environments.ssr;
+		if (!ssr) return;
+		for (const id of manifestModuleIds) {
+			const mod = ssr.moduleGraph.getModuleById(id);
+			if (mod) await ssr.reloadModule(mod);
 		}
 	}
 
@@ -466,7 +484,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			aliases = [
 				...Object.entries(opts.aliases ?? {}).map(([find, replacement]) => ({ find, replacement })),
 				...viteAliases(config.resolve?.alias),
-				{ find: '$lib', replacement: 'src/lib' }
+				...subpathImports(root)
 			].sort((a, b) => aliasRank(b) - aliasRank(a));
 		},
 
@@ -480,45 +498,17 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			const watcher = devServer.watcher;
 
 			const onChange = async (file: string) => {
-				if (!/\.(svelte|ts|js|mts|mjs|json)$/.test(file)) return;
+				if (!/\.(svelte|ts|js|mts|mjs)$/.test(file)) return;
 				const before = JSON.stringify(manifest);
 				build();
-				// Only when the key sets actually changed: invalidating the manifest's importer chain
-				// re-executes hooks.server.ts (and the `init` hook) on the next request.
+				// Only when the key sets actually changed: reloading the manifest re-runs hooks.server.ts
+				// (and the `init` hook) on the next request.
 				if (JSON.stringify(manifest) !== before) {
-					invalidateManifestModule();
+					await reloadManifest();
 					// The browser holds the old pruned subset; have it refetch page data so a key
 					// newly used by an edited component isn't blank until the next navigation.
 					devServer.ws.send({ type: 'custom', event: 'svelte-i18n:manifest-changed' });
 				}
-				if (!isLocaleFile(file)) return;
-
-				// With importers: a helper under the locales dir (`shared.ts` imported by `en.ts`)
-				// must invalidate the locale files that import it, or they keep the stale binding.
-				const mods = devServer.moduleGraph.getModulesByFile(file);
-				if (mods) {
-					for (const m of mods) {
-						if (m.id) invalidateWithImporters(m.id);
-						else devServer.moduleGraph.invalidateModule(m);
-					}
-				}
-				invalidateDictionaryModule();
-
-				const base = file.split(/[\\/]/).pop() ?? '';
-				const code = base.replace(/\.(svelte\.)?(ts|js|json)$/, '');
-				let dict: unknown;
-				try {
-					const mod = await devServer.ssrLoadModule(file);
-					dict = (mod as { default?: unknown }).default ?? mod;
-				} catch {
-					dict = undefined;
-				}
-				if (dict === undefined) return;
-				devServer.ws.send({
-					type: 'custom',
-					event: 'svelte-i18n:locale-changed',
-					data: { code, dict }
-				});
 			};
 			watcher.on('add', onChange);
 			watcher.on('change', onChange);
@@ -535,9 +525,12 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			};
 		},
 
-		handleHotUpdate(ctx) {
-			if (isLocaleFile(ctx.file)) return [];
-			return undefined;
+		// A locale file changed: the server reloads it through Vite as usual, and the browser,
+		// instead of reloading the page, refetches its page data and with it the new dictionaries.
+		hotUpdate({ file }) {
+			if (this.environment.name !== 'client' || !isLocaleFile(file)) return undefined;
+			this.environment.hot.send({ type: 'custom', event: 'svelte-i18n:locale-changed' });
+			return [];
 		}
 	};
 }

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('$app/navigation', () => ({
 	beforeNavigate: vi.fn(),
 	goto: vi.fn(async () => {}),
-	invalidateAll: vi.fn(async () => {})
+	refreshAll: vi.fn(async () => {})
 }));
 
 import {

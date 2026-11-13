@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isRedirect, type Handle, type RequestEvent } from '@sveltejs/kit';
+import { isRedirect, type RequestEvent } from '@sveltejs/kit';
+import type { Handle } from '@sveltejs/kit/hooks';
 import { setServerLocaleAccessor } from './active-locale.ts';
 import { fallbackChain, getCurrentConfig } from './config.ts';
 import { getCachedDictionary, loadChain } from './dictionary.ts';

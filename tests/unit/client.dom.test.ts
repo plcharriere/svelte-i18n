@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const navigation = vi.hoisted(() => ({
 	beforeNavigate: vi.fn(),
 	goto: vi.fn(async () => {}),
-	invalidateAll: vi.fn(async () => {})
+	refreshAll: vi.fn(async () => {})
 }));
 vi.mock('$app/navigation', () => navigation);
 

@@ -1,4 +1,4 @@
-import { schema, typed } from '$lib';
+import { schema, typed } from '#lib';
 
 export default schema({
 	nav: {

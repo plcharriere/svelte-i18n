@@ -1,4 +1,4 @@
-import { goto, invalidateAll } from '$app/navigation';
+import { goto, refreshAll } from '$app/navigation';
 import { getCookieBroadcastChannel } from './broadcast.ts';
 import { hasLocale, peekCurrentConfig } from './config.ts';
 import type { LocaleCode } from './types.ts';
@@ -20,13 +20,12 @@ export function listenForTabSwitches(current: () => LocaleCode | undefined): () 
 		if (url.searchParams.has('lang')) {
 			url.searchParams.delete('lang');
 			goto(url.pathname + url.search + url.hash, {
-				replaceState: true,
-				invalidateAll: true,
-				noScroll: true,
-				keepFocus: true
+				replace: true,
+				refreshAll: true,
+				reset: false
 			});
 		} else {
-			invalidateAll();
+			refreshAll();
 		}
 	};
 	channel.addEventListener('message', onMessage);

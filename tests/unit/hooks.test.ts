@@ -1,4 +1,5 @@
-import type { Cookies, RequestEvent, ResolveOptions } from '@sveltejs/kit';
+import type { Cookies, RequestEvent } from '@sveltejs/kit';
+import type { ResolveOptions } from '@sveltejs/kit/hooks';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import {
@@ -59,7 +60,7 @@ async function callHandle(
 	const handle = createI18nHandle();
 	const response = await handle({
 		event,
-		resolve: ((evt, opts) => {
+		resolve: (async (evt, opts) => {
 			resolveCalled = true;
 			options = opts;
 			let out = body;
@@ -400,7 +401,7 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		const event = makeEvent('http://x/fr/', { routeId: '/' });
 		await handleFn({
 			event,
-			resolve: ((evt) =>
+			resolve: (async (evt) =>
 				new Response('', { status: 200 })) as Parameters<typeof handleFn>[0]['resolve']
 		});
 		const dicts = (
@@ -427,7 +428,7 @@ describe('createI18nHandle — keyManifest pruning', () => {
 			const event = makeEvent('http://x/fr/', { routeId: '/' });
 			await handleFn({
 				event,
-				resolve: (() => new Response('')) as Parameters<typeof handleFn>[0]['resolve']
+				resolve: (async () => new Response('')) as Parameters<typeof handleFn>[0]['resolve']
 			});
 			return (event.locals as { i18n: { dictionaries: Record<string, unknown> } }).i18n
 				.dictionaries;
@@ -455,7 +456,7 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		const event = makeEvent('http://x/about', { routeId: '/about' });
 		await handleFn({
 			event,
-			resolve: ((evt) =>
+			resolve: (async (evt) =>
 				new Response('', { status: 200 })) as Parameters<typeof handleFn>[0]['resolve']
 		});
 		const dicts = (
@@ -501,7 +502,7 @@ describe('createI18nHandle — transformPageChunk', () => {
 		let firstChunkResult: string | undefined;
 		await handleFn({
 			event,
-			resolve: ((_evt, opts) => {
+			resolve: (async (_evt, opts) => {
 				if (opts?.transformPageChunk) {
 					firstChunkResult = opts.transformPageChunk({
 						html: '<html><head></head><body>partial</body></html>',

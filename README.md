@@ -1,6 +1,6 @@
 # svelte-i18n
 
-Typed, ICU-aware, SSR-safe i18n for **SvelteKit 2 + Svelte 5** with per-route scoping.
+Typed, ICU-aware, SSR-safe i18n for **SvelteKit 3 + Svelte 5** with per-route scoping.
 
 ```ts
 t('cart.items', { count: 2 });   // ✅ typed from the schema
@@ -25,6 +25,8 @@ yarn add @plcharriere/svelte-i18n
 ```sh
 bun add @plcharriere/svelte-i18n
 ```
+
+Requires SvelteKit 3 and Svelte 5.57.1 or later (and so Node 22.17 or later). For SvelteKit 2, use version 0.2.9.
 
 ## Usage
 
@@ -230,10 +232,10 @@ The locale is the first URL segment: `/en/about`, `/fr/about`. The default langu
   - So are anchors with `download` or `rel="external"`: they point at static files or other apps, which no locale prefix serves.
   - Other tags (`<link>`, `<area>`…) are never touched.
 - **Redirects:** `redirect(303, '/login')` from a load, action or endpoint on `/fr/account` lands on `/fr/login`. This covers page responses as well as the JSON redirects SvelteKit sends for client navigations and enhanced forms. Redirects to other origins, or to a path that already names a locale, are kept as-is.
-- **Programmatic `goto('/x')`:** it's re-issued as `goto('/fr/x')`, but without your options (`replaceState`, `noScroll`, `keepFocus`, `state`). SvelteKit doesn't expose those to `beforeNavigate`, and other `beforeNavigate` callbacks see both navigations. When the options matter, localize the URL yourself: `goto(localizeHref('/x'), { replaceState: true })`. Link clicks aren't re-issued: links are already localized, so an unprefixed one is meant that way.
+- **Programmatic `goto('/x')`:** it's re-issued as `goto('/fr/x')`, but without your options (`replace`, `reset`, `refreshAll`, `state`). SvelteKit doesn't expose those to `beforeNavigate`, and other `beforeNavigate` callbacks see both navigations. When the options matter, localize the URL yourself: `goto(localizeHref('/x'), { replace: true })`. Link clicks and shallow navigations aren't re-issued: links are already localized, so an unprefixed one is meant that way.
 - **Locale roots** are `/fr`, not `/fr/`, matching SvelteKit's default `trailingSlash: 'never'`. On a site using `trailingSlash = 'always'`, SSR links to `/fr` get one 308 to `/fr/`. SEO links built for a request to `/fr/` keep the slash.
 - **Back/forward** follows the history entry: going back from `/fr/cart` to `/cart` lands on the default-locale page.
-- **`paths.base`:** the locale goes after the base: `/app/fr/about`. Nothing to configure: the library reads the base from SvelteKit. Build links as SvelteKit requires under a base, with `resolve('/about')` (or `{base}/about`), and they're localized like any other. That includes the relative `../about` that `resolve()` renders on the server by default. `localizeHref()` takes the full path, base included, like `goto` does: `goto(localizeHref(resolve('/x')), opts)`. Paths outside the base are left alone.
+- **`paths.base`:** the locale goes after the base: `/app/fr/about`. Nothing to configure: the library reads the base from SvelteKit. Build links as SvelteKit requires under a base, with `resolve('/about')`, and they're localized like any other. That includes the relative `../about` that `resolve()` renders on the server by default. `localizeHref()` takes the full path, base included, like `goto` does: `goto(localizeHref(resolve('/x')), opts)`. Paths outside the base are left alone.
 - **Default-locale prefix (`/en/...` when default is `en`):** controlled by `defaultLocalePath`:
   - `'redirect'` (default) — 301 from `/en/about` to `/about` so there's one canonical URL per page.
   - `'allow'` — both `/about` and `/en/about` render. Two URLs serve the same content.
@@ -301,7 +303,7 @@ That's it. Your existing `hooks.server.ts` stays exactly as it was — `createI1
 
 **Keep the layout load navigation-aware:** each route's keys reach the browser through the root `+layout.server.ts` load, which SvelteKit only re-runs on client navigation if it reads something that changed. `getI18nPageData(event)` reads `url`, so it re-runs. If you build the data yourself from `locals.i18n`, read `url` too (`getSeoLinks({ url })` does, even with `seo: false`). Otherwise the browser keeps the first route's keys.
 
-**What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, their universal loads (`+page.ts`, `+layout.ts`), plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()` (in scripts and in markup), `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `$lib` and every `kit.alias` entry. `import.meta.glob` isn't expanded: routes that use it ship full dictionaries, with a build warning. Server loads (`+page.server.ts`…) aren't scanned: they translate against the full dictionary on the server.
+**What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, their universal loads (`+page.ts`, `+layout.ts`), plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()` (in scripts and in markup), `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `#lib` and the other subpath imports in your `package.json`, and any `alias` entries. `import.meta.glob` isn't expanded: routes that use it ship full dictionaries, with a build warning. Server loads (`+page.server.ts`…) aren't scanned: they translate against the full dictionary on the server.
 
 Calls are found through `t`, a member call (`i18n.t(…)`), a `translator()` (`const t = translator(…)`), and any name `t` or `translator` is given anywhere in the app: an import alias (`import { t as tr }`) or a renamed destructuring (`export const { t: translate } = createI18n(…)` in `src/i18n.ts`, called as `translate(…)` elsewhere). What ships depends on the key:
 
@@ -313,7 +315,7 @@ Calls are found through `t`, a member call (`i18n.t(…)`), a `translator()` (`c
 
 A key the scanner can't read never goes missing in the browser: its routes just aren't pruned. Prefer literals or a static prefix to keep them small.
 
-**Dev HMR:** edit a locale file and translations swap in place. No reload, no state loss. Start using a new key in a component and the page refetches its data, so the key shows up without a reload.
+**Dev HMR:** edit a locale file, or start using a new key in a component, and the page refetches its data: the new text shows up without a reload, and component state is kept.
 
 ## Universal loads
 
