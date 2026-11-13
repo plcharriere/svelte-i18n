@@ -174,9 +174,12 @@ export function resolveMessage(
 	return quiet ? entry : report(entry, key, locale, config);
 }
 
+// Lookups into a page's dictionaries, per dictionaries object: they live as long as its page data.
+const pageViews = new WeakMap<Record<LocaleCode, Dictionary>, Map<LocaleCode, LocaleView>>();
+
 /**
  * `resolveMessage` against a page's own dictionaries (its `I18nPageData`) instead of the shared
- * cache, which in the browser may still hold the previous page's (see `translator()`).
+ * cache, which in the browser may still hold the previous page's (see `t()`, `translator()`).
  */
 export function resolveMessageIn(
 	dictionaries: Record<LocaleCode, Dictionary>,
@@ -184,9 +187,17 @@ export function resolveMessageIn(
 	locale: LocaleCode,
 	config: ResolvedI18nConfig
 ): MessageEntry | undefined {
-	const read = (code: LocaleCode) =>
-		Object.hasOwn(dictionaries, code) ? dictionaries[code] : undefined;
-	const entry = findEntry(key, locale, fallbackChain(locale, config), read, config);
+	let byLocale = pageViews.get(dictionaries);
+	if (!byLocale) pageViews.set(dictionaries, (byLocale = new Map()));
+	let view = byLocale.get(locale);
+	if (!view) byLocale.set(locale, (view = { chain: fallbackChain(locale, config), entries: new Map() }));
+	let entry = view.entries.get(key);
+	if (!entry) {
+		const read = (code: LocaleCode) =>
+			Object.hasOwn(dictionaries, code) ? dictionaries[code] : undefined;
+		entry = findEntry(key, locale, view.chain, read, config);
+		if (entry) view.entries.set(key, entry);
+	}
 	return report(entry, key, locale, config);
 }
 

@@ -1,5 +1,6 @@
 import { beforeNavigate, goto } from '$app/navigation';
-import { setClientLocaleAccessor } from './active-locale.ts';
+import { page } from '$app/state';
+import { setClientLocaleAccessor, setClientPageAccessor } from './active-locale.ts';
 import { listenForDevReloads } from './client-dev.ts';
 import { localizedNavigationTarget, observeLinks, rewriteLinks } from './client-links.ts';
 import { listenForTabSwitches } from './client-sync.ts';
@@ -8,11 +9,18 @@ import { primeDictionary } from './dictionary.ts';
 import { isInterceptionSuspended } from './intercept.ts';
 import type { Dictionary, I18nPageData, LocaleCode } from './types.ts';
 
-// The browser's active locale: the page data's, set by <I18n />. Undefined until it mounts.
+// The browser's active locale, set by <I18n /> and setLocale(): the page data's.
 let code = $state<LocaleCode | undefined>(undefined);
 
+// The rendered page's i18n data. t() reads its locale and dictionaries from here rather than from
+// what <I18n /> copies into the dictionary cache, so a page renders against its own data in the
+// same update that brings it: with Svelte's async rendering, the new page renders before
+// <I18n />'s effects run. Reading `page.data` is reactive, so t() follows every navigation.
+const pageI18n = () => (page.data as { i18n?: I18nPageData } | undefined)?.i18n;
+
 if (typeof window !== 'undefined') {
-	setClientLocaleAccessor(() => code);
+	setClientPageAccessor(pageI18n);
+	setClientLocaleAccessor(() => pageI18n()?.locale ?? code);
 	listenForDevReloads();
 }
 
@@ -40,7 +48,7 @@ export function setupI18n(read: () => I18nPageData): void {
 	const rtl = $derived(data.rtl ?? false);
 	const active = () => code ?? locale;
 
-	// Before the DOM updates, so the new page renders against its own dictionaries.
+	// Keep the cache (getCachedDictionary, loadDictionary) and `code` in step with the page.
 	$effect.pre(() => {
 		primeChain(data);
 		if (code !== locale) code = locale;

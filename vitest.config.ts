@@ -5,7 +5,6 @@ import { defineConfig } from 'vitest/config';
 const stub = (name: string) => fileURLToPath(new URL(`./tests/stubs/${name}`, import.meta.url));
 
 export default defineConfig({
-	plugins: [svelte()],
 	resolve: {
 		alias: {
 			'$app/navigation': stub('app-navigation.ts'),
@@ -24,6 +23,7 @@ export default defineConfig({
 		projects: [
 			{
 				extends: true,
+				plugins: [svelte()],
 				test: {
 					name: 'node',
 					include: ['tests/**/*.test.ts'],
@@ -34,9 +34,22 @@ export default defineConfig({
 			{
 				// Components mounted in a DOM: Svelte's client runtime, so effects run.
 				extends: true,
+				plugins: [svelte()],
 				resolve: { conditions: ['browser'] },
 				test: {
 					name: 'dom',
+					include: ['tests/**/*.dom.test.ts'],
+					environment: 'happy-dom',
+					environmentOptions: { happyDOM: { url: 'http://localhost/' } }
+				}
+			},
+			{
+				// The same, compiled with Svelte's async mode, which schedules effects differently.
+				extends: true,
+				plugins: [svelte({ compilerOptions: { experimental: { async: true } } })],
+				resolve: { conditions: ['browser'] },
+				test: {
+					name: 'dom-async',
 					include: ['tests/**/*.dom.test.ts'],
 					environment: 'happy-dom',
 					environmentOptions: { happyDOM: { url: 'http://localhost/' } }
