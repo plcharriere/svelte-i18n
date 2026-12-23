@@ -201,7 +201,8 @@ Requirements for cookie mode:
 
 - A `lang` query parameter must be supported as an explicit locale override in cookie mode.
 - If a valid `lang` query parameter is present, it must take precedence over the locale cookie for that request.
-- If a valid `lang` query parameter is present, the library must persist that locale choice into the locale cookie.
+- If a valid `lang` query parameter is present, the library must persist that locale choice into the locale cookie: on the server for a page load, and in the browser, once the navigation has started, for a link followed inside the app. A data request alone must not persist it, since SvelteKit makes the same one to preload a link that is only hovered.
+- The requests a page's `load` makes with SvelteKit's `fetch` must be handled in the page's locale, whether or not the cookie holds it yet, and must not persist it in its place.
 - While prerendering, where a page has no query string, the `lang` parameter must be treated as absent.
 - The active locale must be resolved from a cookie when available.
 - If no locale cookie is available, the library must use the default language, or, with `detectLocale: true`, the configured locale that suits the request's `Accept-Language` best: for each language by preference, that locale, a more general one, or a variant of the same language, in the script the visitor reads if there is one.
@@ -511,7 +512,8 @@ The library must expose utilities for reading and changing the active locale.
 - `setLocale(code)` must integrate with the configured routing mode when locale changes affect the URL, cookie, domain, or navigation flow.
 - In `path` mode, `setLocale(code)` must navigate to the equivalent localized route.
 - The cookie `setLocale(code)` writes must be the one the server writes: same name and attributes (`cookieOptions`), and `Secure` over https.
-- In `cookie` mode, `setLocale(code)` must update the locale cookie and refresh route state through SvelteKit navigation or invalidation without a full page reload.
+- In `cookie` mode, `setLocale(code)` must update the locale cookie and refresh route state through SvelteKit navigation or invalidation without a full page reload. A page that is loading meanwhile must end up in the new locale too.
+- On the 404 page of a URL no route matches, which SvelteKit can neither navigate to nor refresh, `setLocale(code)` must load the page in the new locale from the server, as must a tab that follows another one's switch.
 - In `domain` mode, `setLocale(code)` must navigate to the mapped locale domain.
 - In `domain` mode, if the target locale has no configured domain, `setLocale(code)` must do nothing.
 - In `domain` mode, `setLocale(code)` must do nothing when the current host already belongs to that locale.
@@ -709,6 +711,7 @@ The library must support ICU message syntax for interpolation and pluralization.
 - `<T key params>` must render a message whose text holds `<tags>`. Each tag must be rendered by the snippet of the same name given to `<T>`, which receives the tag's content as a snippet. Tags may be nested, be inside a plural or select branch, and be empty (`<icon/>`).
 - `<b>`, `<i>`, `<strong>`, `<em>` and `<br>` must render without a snippet, and a snippet of that name must replace them.
 - A message or a param must never bring other HTML: a tag without a snippet shows its content with a `missing-tag` warning, a tag with attributes is a malformed message, and params are rendered as text.
+- A malformed message must be shown as plain text, as `t()` shows it, or as written when `t()` can't read it either, and reported.
 - A param and a tag of the same name must be independent.
 - An apostrophe between a letter and a tag (`l'<b>été</b>`) must be read as an apostrophe.
 - `t()` must return tags as they are written.
@@ -931,7 +934,7 @@ Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported o
 | `missing-key` | `t()` found the key in no locale of the fallback chain. |
 | `fallback-to-default` | The key came from the default locale as a cross-language fallback (not from a parent). |
 | `missing-param` | An ICU message is missing a parameter; a neutral value is substituted. |
-| `icu-error` | ICU formatting failed; `t()` returns `''`. |
+| `icu-error` | ICU formatting failed; `t()` returns `''`, and `<T>` shows the message as plain text. |
 | `missing-tag` | `<T>` has no snippet for a tag of its message; the tag's content is shown alone. |
 | `missing-loader` | A root locale (no `parent`) has no `load`. A variant without one is treated as empty, silently. |
 | `unknown-locale` | `setLocale()` was called with an unconfigured code. |

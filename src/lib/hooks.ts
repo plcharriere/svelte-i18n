@@ -19,8 +19,10 @@ import type {
 } from './types.ts';
 
 // The active locale and the URL of the request being handled, read by t(), localizeHref() and
-// friends on the server. Per request, so concurrent requests can't see each other's.
-const currentRequest = new AsyncLocalStorage<{ locale: LocaleCode; path: string; host: string }>();
+// friends on the server. Per request, so concurrent requests can't see each other's. `asked` is the
+// `?lang=` of a data request, for those its loads make.
+type CurrentRequest = { locale: LocaleCode; path: string; host: string; asked?: LocaleCode };
+const currentRequest = new AsyncLocalStorage<CurrentRequest>();
 setServerLocaleAccessor(() => currentRequest.getStore()?.locale);
 setServerRequestAccessor(() => currentRequest.getStore());
 
@@ -93,7 +95,8 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 
 	return async ({ event, resolve }) => {
 		const config = getCurrentConfig();
-		const resolution = resolveActiveLocale(event, config);
+		let asked = event.isSubRequest ? currentRequest.getStore()?.asked : undefined;
+		const resolution = resolveActiveLocale(event, config, asked);
 		if (resolution.rejected) {
 			return new Response('Not Found', { status: 404 });
 		}
@@ -102,10 +105,16 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 
 		const code = resolution.code;
 		if (config.mode === 'cookie' && resolution.persistCookie) {
-			event.cookies.set(config.cookieName, resolution.persistCookie, {
-				...config.cookieOptions,
-				httpOnly: false // setLocale() writes it in the browser
-			});
+			// SvelteKit asks for a page's data when a link to it is only hovered, and nothing tells that
+			// from a click. <I18n /> saves the locale of the links the visitor follows.
+			if (event.isDataRequest || asked) {
+				asked = resolution.persistCookie;
+			} else {
+				event.cookies.set(config.cookieName, resolution.persistCookie, {
+					...config.cookieOptions,
+					httpOnly: false // setLocale() writes it in the browser
+				});
+			}
 		}
 
 		await loadChain(code, config);
@@ -121,7 +130,7 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 		const localized = config.mode === 'path' && code !== config.defaultLocale;
 		let response: Response;
 		try {
-			response = await currentRequest.run({ locale: code, path: event.url.pathname, host: event.url.host }, () =>
+			response = await currentRequest.run({ locale: code, path: event.url.pathname, host: event.url.host, asked }, () =>
 				resolve(event, {
 					transformPageChunk: ({ html, done }) => {
 						if (!done) return html;

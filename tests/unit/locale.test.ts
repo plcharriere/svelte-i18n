@@ -9,6 +9,7 @@ vi.mock('$app/navigation', () => ({
 
 import { setClientLocaleAccessor, setServerLocaleAccessor } from '../../src/lib/active-locale.ts';
 import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
+import { isLoadingLocale, setLoadingLocale } from '../../src/lib/loading.svelte.ts';
 import {
 	getCurrentLocale,
 	getDefaultLocale,
@@ -16,6 +17,7 @@ import {
 	localizeHref,
 	setLocale
 } from '../../src/lib/locale.ts';
+import { page } from '../stubs/app-state.svelte.ts';
 
 // Focus: the two warning branches of setLocale() that are reachable without a
 // browser environment — both short-circuit with `return` before touching
@@ -185,6 +187,50 @@ describe('setLocale() — scroll position and focus', () => {
 			expect(vi.mocked(nav.goto).mock.calls[0][1]).toMatchObject({ refreshAll: true, reset: false });
 			vi.unstubAllGlobals();
 		}
+	});
+});
+
+describe('setLocale() — on the 404 page of a URL no route matches', () => {
+	// SvelteKit's goto() throws there, and its refreshAll() does nothing.
+	async function switchTo(code: string, mode: 'path' | 'cookie', href: string) {
+		const nav = await import('$app/navigation');
+		vi.mocked(nav.goto).mockClear();
+		vi.mocked(nav.refreshAll).mockClear();
+		setCurrentConfig(normalizeConfig({ mode, defaultLocale: 'en', locales: { en: {}, fr: {}, es: {} } }));
+		setClientLocaleAccessor(() => 'fr');
+		const { pathname, search, hash, protocol } = new URL(href);
+		const location = { href, pathname, search, hash, protocol, replace: vi.fn(), reload: vi.fn() };
+		vi.stubGlobal('window', { location, addEventListener: vi.fn() });
+		vi.stubGlobal('document', { cookie: '' });
+		page.route.id = null;
+		await Promise.race([setLocale(code), new Promise((resolve) => setTimeout(resolve))]);
+		const loading = isLoadingLocale();
+		expect(nav.goto).not.toHaveBeenCalled();
+		expect(nav.refreshAll).not.toHaveBeenCalled();
+		page.route.id = '/';
+		setClientLocaleAccessor(() => undefined);
+		setLoadingLocale(undefined);
+		vi.unstubAllGlobals();
+		return { location, loading };
+	}
+
+	it('path mode: loads the page of the other locale', async () => {
+		const { location, loading } = await switchTo('es', 'path', 'http://x/fr/nowhere?a=1#b');
+		expect(location.href).toBe('/es/nowhere?a=1#b');
+		expect(loading).toBe(true);
+		const same = await switchTo('fr', 'path', 'http://x/fr/nowhere#b');
+		expect(same.location.href).toBe('http://x/fr/nowhere#b');
+		expect(same.loading).toBe(false);
+	});
+
+	it('cookie mode: loads the page again, without a ?lang=', async () => {
+		const { location, loading } = await switchTo('es', 'cookie', 'http://x/nowhere?a=1');
+		expect(location.reload).toHaveBeenCalledOnce();
+		expect(location.replace).not.toHaveBeenCalled();
+		expect(loading).toBe(true);
+		const named = await switchTo('es', 'cookie', 'http://x/nowhere?lang=fr&a=1#b');
+		expect(named.location.replace).toHaveBeenCalledWith('http://x/nowhere?a=1#b');
+		expect(named.location.reload).not.toHaveBeenCalled();
 	});
 });
 

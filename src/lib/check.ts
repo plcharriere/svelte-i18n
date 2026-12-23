@@ -260,7 +260,8 @@ export function compareTexts({ defaultLocale, locales }: AppTexts, tagged: Itera
 		for (const [key, message] of own) {
 			const line = (text: string, minor = false) => lines.push({ text: `${key} ${text}`, minor });
 			if (message.error) {
-				line(`can't be read (${message.error}), so it shows nothing: ${message.text}`);
+				const shown = isTagged(key) ? '<T> shows it as plain text' : 'it shows nothing';
+				line(`can't be read (${message.error}), so ${shown}: ${message.text}`);
 				continue;
 			}
 			const quoted = QUOTED_PLACEHOLDER_RE.test(message.text);

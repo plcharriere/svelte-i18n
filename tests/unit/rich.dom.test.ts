@@ -16,7 +16,7 @@ beforeEach(() => {
 	setCurrentConfig(normalizeConfig({ locales: { en: { load: async () => ({}) } } }));
 	primeDictionary('en', {
 		items: '<b>{count, plural, one {# item} other {# items}}</b> in <cart>your cart</cart>',
-		other: 'Nothing <i>here</i>'
+		other: 'Nothing <i>here</i>, <valueOf>none</valueOf>'
 	});
 	app = mount(RichCounter, { target: document.body });
 	flushSync();
@@ -35,5 +35,5 @@ it('updates in place when a param changes: a focused link stays focused', () => 
 
 it('follows its key', () => {
 	click('other');
-	expect(shown()).toBe('Nothing <i>here</i>');
+	expect(shown()).toBe('Nothing <i>here</i>, none');
 });

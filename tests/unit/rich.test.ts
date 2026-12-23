@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import { clearDictionaryCache, primeDictionary } from '../../src/lib/dictionary.ts';
 import { clearIcuCache, formatMessage } from '../../src/lib/icu.ts';
+import { clearReportedWarnings } from '../../src/lib/warnings.ts';
 import Rich from '../fixtures/Rich.svelte';
 
 const warnings: string[] = [];
@@ -94,14 +95,32 @@ describe('<T>', () => {
 		expect(() => render(Rich, { props: { k: 'm', snippets: false } }).body).toThrow(/missing-tag/);
 	});
 
-	it('reports a missing param, a missing key and a malformed message as t() does', () => {
+	it('reports a missing param and a missing key as t() does', () => {
 		expect(show('<b>{name}</b> {when, date}!', { when: 0 })).toMatch(/^<b><\/b> .+!$/);
 		expect(warnings.at(-1)).toMatch(/missing-param: Missing param "name"/);
-		expect(show('<b>open')).toBe('');
-		expect(warnings.at(-1)).toMatch(/icu-error/);
 		setup({});
 		expect(render(Rich, { props: { k: 'nope' } }).body).not.toContain('nope');
 		expect(warnings.at(-1)).toMatch(/missing-key/);
+	});
+
+	it('shows a message it cannot read as plain text, and says so', () => {
+		for (const [message, text] of [
+			['{n} <b>open', '2 &lt;b>open'],
+			['if a<b and c>d', 'if a&lt;b and c>d'],
+			['<a href="/x">{n}</a>', '&lt;a href="/x">2&lt;/a>'],
+			['<b>{n, plural, one {x}}</b>', '&lt;b>{n, plural, one {x}}&lt;/b>']
+		]) {
+			clearReportedWarnings();
+			expect(show(message, { n: 2 })).toBe(text);
+			expect(warnings.splice(0)).toEqual([expect.stringMatching(/icu-error/)]);
+		}
+	});
+
+	it('takes only the snippets it was given: every object has a `toString`', () => {
+		for (const tag of ['toString', 'valueOf', 'constructor', 'hasOwnProperty']) {
+			expect(show(`a <${tag}>b</${tag}>`)).toBe('a b');
+			expect(warnings.splice(0)).toEqual([expect.stringMatching(/missing-tag/)]);
+		}
 	});
 
 	it('only asks for the params of the branch it shows, tags or not', () => {

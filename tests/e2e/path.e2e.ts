@@ -208,11 +208,22 @@ test('<T> hydrates, updates in place and follows the locale', async ({ page, req
 	await expect(page).toHaveURL('/about');
 });
 
-test('unknown pages are translated', async ({ page, console }) => {
+test('unknown pages are translated, and can switch', async ({ page, console }) => {
 	const response = await page.goto('/fr/nowhere');
 	expect(response!.status()).toBe(404);
 	await hydrated(page);
 	await expect(page.locator('h1')).toHaveText('404 Pas ici');
+	await page.click('#to-ar');
+	await expect(page).toHaveURL('/ar/nowhere');
+	await expect(page.locator('h1')).toHaveText('404 ليس هنا');
+	await hydrated(page);
+	await page.click('#to-en');
+	await expect(page).toHaveURL('/nowhere');
+	await expect(page.locator('h1')).toHaveText('404 Not here');
+	await hydrated(page);
+	await page.click('#to-fr');
+	await expect(page).toHaveURL('/fr/nowhere');
+	await hydrated(page);
 	await page.click('#about');
 	await expect(page.locator('h1')).toHaveText('Qui sommes-nous');
 	console.splice(0, Infinity, ...console.filter((message) => !message.includes('404')));

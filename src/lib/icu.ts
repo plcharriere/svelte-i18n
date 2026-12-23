@@ -224,7 +224,10 @@ export function formatRich(
 	context: { key: string }
 ): RichPart[] {
 	if (!hasSyntax(message, true)) return [message];
-	return toParts(format(locale, message, params, context, true));
+	const result = format(locale, message, params, context, true);
+	// Its tags can't be read (`a <b>bold`, `<a href="…">`): show it as t() does, or else as written.
+	if (result === undefined) return [formatMessage(locale, message, params, context) || message];
+	return toParts(result);
 }
 
 function toParts(result: unknown): RichPart[] {
@@ -233,6 +236,7 @@ function toParts(result: unknown): RichPart[] {
 	);
 }
 
+/** The formatted message, or `undefined` if it's malformed. */
 function format(
 	locale: string,
 	message: string,
@@ -280,7 +284,7 @@ function format(
 			`${locale}::${context.key}`,
 			`Error formatting key "${context.key}" (locale "${locale}"): ${msg}`
 		);
-		return '';
+		return undefined;
 	}
 }
 

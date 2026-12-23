@@ -10,7 +10,7 @@ vi.mock('$app/navigation', () => navigation);
 
 import { createI18n } from '../../src/lib/create.ts';
 import { goto } from '../../src/lib/navigation.ts';
-import { page } from '../stubs/app-state.svelte.ts';
+import { navigating, page } from '../stubs/app-state.svelte.ts';
 import Links from '../fixtures/Links.svelte';
 
 const pageData = (locale: string) => ({
@@ -181,5 +181,27 @@ describe('<I18n /> in path mode', () => {
 		await settle();
 		expect(a.getAttribute('href')).toBe('/after');
 		app = mount(Links, { target: document.body }) as typeof app; // for afterEach
+	});
+});
+
+describe('<I18n /> in cookie mode', () => {
+	it('saves the locale of a followed link, unless the page loads from the server', async () => {
+		createI18n({ mode: 'cookie', defaultLocale: 'en', locales: { en: {}, fr: {}, es: {} } });
+		const written = vi.spyOn(document, 'cookie', 'set').mockImplementation(() => {});
+		const follow = async (url: string, id: string | null = '/about') => {
+			written.mockClear();
+			navigating.to = { url: new URL(url, 'http://localhost'), route: { id } };
+			await settle();
+			navigating.to = null;
+			await settle();
+			return written.mock.calls.map(([cookie]) => cookie.split(';')[0]);
+		};
+		expect(await follow('/about?lang=es')).toEqual(['locale=es']);
+		expect(await follow('/about')).toEqual([]);
+		expect(await follow('/about?lang=xx')).toEqual([]);
+		expect(await follow('/nowhere?lang=es', null)).toEqual([]);
+		createI18n({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {}, es: {} } });
+		expect(await follow('/about?lang=es')).toEqual([]);
+		written.mockRestore();
 	});
 });

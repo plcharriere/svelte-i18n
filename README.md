@@ -263,6 +263,7 @@ signup: {
 - Give tags names a snippet can have (`<myLink>`, not `<my-link>`), other than `key` and `params`.
 - Svelte's scoped styles don't reach the built-in `<b>`: use `:global(b)`, or a snippet.
 - `t()` shows tags as they're written. To show a `<b>` as text with `<T>`, quote it: `'<b>'`.
+- A message whose tags can't be read (one left open, or with attributes) is shown as plain text, and the build reports it.
 
 ## Routing modes
 
@@ -297,7 +298,7 @@ The locale is the first URL segment: `/en/about`, `/fr/about`. The default langu
 
 ### `cookie`
 
-URLs stay the same across locales (`/about`). The active locale is read from a cookie (`locale` by default), with `?lang=xx` as a one-shot override that also writes the cookie.
+URLs stay the same across locales (`/about`). The active locale is read from a cookie (`locale` by default), with `?lang=xx` as a one-shot override that also writes the cookie. A link to `/about?lang=fr` writes it when it's followed, not when it's only hovered and preloaded.
 
 - **Best for:** apps where URL stability matters (auth flows, shared links, deep-linked state) and SEO per-language isn't a priority.
 - **Switching:** `setLocale('fr')` writes the cookie and re-runs server loads in the new locale. The page switches when the new locale's data arrives, so there's no flash of fallback text.

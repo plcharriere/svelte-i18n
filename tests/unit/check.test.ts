@@ -87,7 +87,7 @@ describe('compareTexts()', () => {
 			'(fr: e.x leaves out <go>)'
 		]);
 		expect(check(locales, [])).toEqual([]);
-		expect(check(locales, ['t']).join()).toMatch(/en: t can't be read .*fr: t can't be read/s);
+		expect(check(locales, ['t']).join()).toMatch(/en: t can't be read \(UNCLOSED_TAG\), so <T> shows it as plain text: 1 < 2 <b>.*fr: t can't be read/s);
 	});
 
 	it('checks the other locales when one cannot be loaded', () => {

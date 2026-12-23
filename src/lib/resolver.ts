@@ -32,14 +32,17 @@ function remoteCallerLocale(
 	}
 }
 
+/** `asked`: the `?lang=` of the page whose load makes this request, when the cookie doesn't hold it. */
 export function resolveCookieLocale(
 	event: RequestEvent,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig,
+	asked?: LocaleCode
 ): { code: LocaleCode; persist?: LocaleCode } {
 	const queryLang = queryParam(event.url, 'lang');
 	if (hasLocale(config, queryLang)) {
 		return { code: queryLang, persist: queryLang };
 	}
+	if (asked) return { code: asked };
 	const cookie = event.cookies.get(config.cookieName);
 	if (hasLocale(config, cookie)) {
 		return { code: cookie };
@@ -122,13 +125,14 @@ export function domainForLocale(
 
 export function resolveActiveLocale(
 	event: RequestEvent,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig,
+	asked?: LocaleCode
 ): { code: LocaleCode; persistCookie?: LocaleCode; rejected?: boolean } {
 	if (config.mode === 'path') {
 		return { code: resolvePathLocale(event, config) };
 	}
 	if (config.mode === 'cookie') {
-		const res = resolveCookieLocale(event, config);
+		const res = resolveCookieLocale(event, config, asked);
 		return { code: res.code, persistCookie: res.persist };
 	}
 	const match = resolveDomainLocale(event.url, config);

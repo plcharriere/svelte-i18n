@@ -4,7 +4,7 @@ import { DEV } from 'esm-env';
 import { setClientLocaleAccessor, setClientPageAccessor } from './active-locale.ts';
 import { listenForDevReloads } from './client-dev.ts';
 import { localizedNavigationTarget, observeLinks, rewriteLinks } from './client-links.ts';
-import { listenForTabSwitches } from './client-sync.ts';
+import { listenForTabSwitches, saveFollowedLocale } from './client-sync.ts';
 import { peekCurrentConfig } from './config.ts';
 import { isInterceptionSuspended } from './intercept.ts';
 import { languageTag } from './intl-locale.ts';
@@ -70,5 +70,6 @@ export function setupI18n(read: () => I18nPageData): void {
 		goto(target);
 	});
 
+	$effect(saveFollowedLocale);
 	$effect(() => listenForTabSwitches(() => locale));
 }

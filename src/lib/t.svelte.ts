@@ -3,6 +3,7 @@ import { getCurrentConfig } from './config.ts';
 import { resolveMessage, resolveMessageIn, type MessageEntry } from './dictionary.ts';
 import { formatMessage, formatRich, type RichPart } from './icu.ts';
 import { PLAIN_TAGS } from './icu-syntax.ts';
+import type { TagSnippet } from './types.ts';
 import { warnOnce } from './warnings.ts';
 
 let revision = $state(0);
@@ -19,6 +20,11 @@ export function t(
 	return found ? formatMessage(found.formatLocale, found.message, params, { key }) : '';
 }
 
+/** The snippet a page gave `<T>` for the tag `name`. Every object also has a `toString`, a `valueOf`…,
+ *  which Svelte's props pass for their own when asked with `Object.hasOwn()`, but don't list. */
+export const snippetOf = (given: Record<string, unknown>, name: string): TagSnippet | undefined =>
+	typeof given[name] === 'function' && Object.keys(given).includes(name) ? (given[name] as TagSnippet) : undefined;
+
 /** `t()` for `<T>`: the message's texts and `<tags>`, in order. `given` holds the page's snippets. */
 export function rich(
 	key: string,
@@ -31,7 +37,7 @@ export function rich(
 	const check = (list: RichPart[]) => {
 		for (const part of list) {
 			if (typeof part === 'string') continue;
-			if (typeof given[part.name] !== 'function' && !PLAIN_TAGS.includes(part.name)) {
+			if (!snippetOf(given, part.name) && !PLAIN_TAGS.includes(part.name)) {
 				warnOnce(
 					'missing-tag',
 					`${found.locale}::${key}::${part.name}`,

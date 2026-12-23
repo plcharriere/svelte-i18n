@@ -41,7 +41,8 @@ Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay o
 - **Empty translations** after a client navigation with Svelte's async mode.
 - **Scanner:** keys lost through aliases, barrels, `#` imports, comments in import lists, ternaries, optional calls and more.
 - **Prerendering** in cookie mode crashed.
-- **Cookie mode:** `setLocale()` dropped the cookie's `Secure` flag over https.
+- **Cookie mode:** `setLocale()` dropped the cookie's `Secure` flag over https, and hovering a preloaded `?lang=fr` link saved its language. A switch made while a page was loading left that page in the old language.
+- **`setLocale()` did nothing on 404 pages** for URLs no route matches.
 - **Messages:** a parameter used only in a branch that isn't shown was reported as missing. A missing or `null` date showed 1970. Inherited messages now format with the variant's own rules.
 - **SEO URLs** carried the `#hash`, and the request's port in domain mode. `hreflang` and `<html lang>` are always valid language tags.
 - **HTML rewrite:** text inside other attributes, scripts and comments was rewritten. It now agrees with browsers' own parsing.

@@ -1,5 +1,7 @@
-import { goto, refreshAll } from '$app/navigation';
+import { goto } from '$app/navigation';
+import { untrack } from 'svelte';
 import { getCookieBroadcastChannel } from './broadcast.ts';
+import { hasNoRoute, refetchPage, writeLocaleCookie } from './client-sync.ts';
 import { getCurrentConfig, hasLocale } from './config.ts';
 import { suspendInterception } from './intercept.ts';
 import { setLoadingLocale } from './loading.svelte.ts';
@@ -87,6 +89,20 @@ export function localizeHref(href: string, locale?: LocaleCode): string {
 // when its navigation finally settles.
 let switchToken = 0;
 
+/** Load `url` from the server. The page keeps showing `code` as loading while it unloads. If the
+ *  browser later brings it back from its back/forward cache, it comes back as it was left. */
+function leaveFor(url: string, code: LocaleCode): void {
+	setLoadingLocale(code);
+	window.addEventListener(
+		'pageshow',
+		(event) => {
+			if (event.persisted) setLoadingLocale(undefined);
+		},
+		{ once: true }
+	);
+	window.location.href = url;
+}
+
 export async function setLocale(code: LocaleCode): Promise<void> {
 	const config = getCurrentConfig();
 	if (!hasLocale(config, code)) {
@@ -96,14 +112,18 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 
 	if (config.mode === 'path') {
 		if (typeof window === 'undefined') return;
+		const current = window.location.pathname;
+		const { rest } = extractPathLocale(current, config);
+		// Keep a locale root's trailing slash if the current URL has one (`trailingSlash: 'always'`).
+		const trailingSlash = hasTrailingSlash(current, config);
+		const target = `${localizePath(rest, code, config, trailingSlash)}${window.location.search}${window.location.hash}`;
+		if (hasNoRoute()) {
+			if (code !== untrack(getActiveLocale)) leaveFor(target, code);
+			return;
+		}
 		const token = ++switchToken;
 		setLoadingLocale(code);
 		try {
-			const current = window.location.pathname;
-			const { rest } = extractPathLocale(current, config);
-			// Keep a locale root's trailing slash if the current URL has one (`trailingSlash: 'always'`).
-			const trailingSlash = hasTrailingSlash(current, config);
-			const target = `${localizePath(rest, code, config, trailingSlash)}${window.location.search}${window.location.hash}`;
 			// The active locale follows the page data this navigation brings, wherever it lands
 			// (goto() also settles when the navigation was superseded or redirected).
 			const release = suspendInterception();
@@ -124,28 +144,12 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 		const token = ++switchToken;
 		setLoadingLocale(code);
 		try {
-			// The same cookie the handle sets, with the `Secure` SvelteKit adds to it over https.
-			const { path, domain, sameSite, maxAge } = config.cookieOptions;
-			document.cookie =
-				`${config.cookieName}=${encodeURIComponent(code)}; path=${path}; max-age=${maxAge}; SameSite=${sameSite}` +
-				(domain ? `; domain=${domain}` : '') +
-				(window.location.protocol === 'https:' ? '; Secure' : '');
+			writeLocaleCookie(code, config);
 			// The active locale changes when the invalidated page data lands, together with its
 			// dictionaries. Switching earlier would render every t() against a missing dictionary
 			// (fallback text, warnings, or a throw in strict mode) until then.
 			getCookieBroadcastChannel()?.postMessage(code);
-
-			const url = new URL(window.location.href);
-			if (url.searchParams.has('lang')) {
-				url.searchParams.delete('lang');
-				await goto(url.pathname + url.search + url.hash, {
-					replace: true,
-					refreshAll: true,
-					reset: false
-				});
-			} else {
-				await refreshAll();
-			}
+			await refetchPage();
 		} finally {
 			if (token === switchToken) setLoadingLocale(undefined);
 		}
@@ -166,19 +170,9 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 		if (typeof window === 'undefined') return;
 		// Already on one of the locale's domains: nothing to switch, and no reason to reload.
 		if (localeForHost(window.location.host, config) === code) return;
-		setLoadingLocale(code);
-		// The page unloads here. If the browser later brings it back from its back/forward cache,
-		// it comes back as it was left: still loading.
-		window.addEventListener(
-			'pageshow',
-			(event) => {
-				if (event.persisted) setLoadingLocale(undefined);
-			},
-			{ once: true }
-		);
 		const target = new URL(window.location.href);
 		target.port = ''; // setting a host without a port would keep the current one
 		target.host = domain;
-		window.location.href = target.toString();
+		leaveFor(target.toString(), code);
 	}
 }

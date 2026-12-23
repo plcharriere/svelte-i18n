@@ -45,6 +45,85 @@ test('?lang= switches, sets the same cookie, and leaves the URL at the next swit
 	await expect(page).toHaveURL('/about?x=1');
 });
 
+/** A link of the page's own, preloaded on hover as SvelteKit's template does. */
+async function addLink(page: Page, href: string) {
+	await page.evaluate((href) => {
+		document.querySelector('#added')?.remove();
+		const link = Object.assign(document.createElement('a'), { id: 'added', href, textContent: 'added' });
+		link.dataset.sveltekitPreloadData = 'hover';
+		document.querySelector('nav')!.append(link);
+	}, href);
+	const preloaded = page.waitForResponse(/__data\.json/);
+	await page.hover('#added');
+	await preloaded;
+}
+
+test('a link to another language switches when it is followed, not when it is hovered', async ({ page }) => {
+	await open(page, '/');
+	await addLink(page, '/about?lang=fr');
+	expect(await cookies(page)).toEqual([]);
+	await page.reload();
+	await expect(page.locator('h1')).toHaveText('Welcome');
+
+	await hydrated(page);
+	await addLink(page, '/about?lang=fr');
+	await page.click('#added');
+	await expect(page.locator('h1')).toHaveText('Qui sommes-nous');
+	expect((await cookies(page))[0]).toMatchObject({ value: 'fr', path: '/', sameSite: 'Strict', secure: false });
+	await page.click('#home');
+	await expect(page.locator('h1')).toHaveText('Bienvenue');
+	await expect(page).toHaveURL('/');
+	expect(await clicks(page)).toBe('1');
+});
+
+test('a link to another language keeps it through a redirect, and in the requests of loads', async ({ page }) => {
+	await open(page, '/');
+	await addLink(page, '/moved?lang=ar');
+	await page.click('#added');
+	await expect(page).toHaveURL('/about');
+	await expect(page.locator('h1')).toHaveText('من نحن');
+	expect((await cookies(page))[0].value).toBe('ar');
+
+	await addLink(page, '/fetched?lang=fr');
+	expect((await cookies(page))[0].value).toBe('ar');
+	await page.click('#added');
+	await expect(page.locator('h1')).toHaveText('Qui sommes-nous / Qui sommes-nous');
+	expect((await cookies(page))[0].value).toBe('fr');
+});
+
+test('a switch made while a page is loading applies to that page', async ({ page }) => {
+	await page.route('**/about/__data.json*', async (route) => {
+		const response = await route.fetch();
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		await route.fulfill({ response });
+	}, { times: 1 });
+	await open(page, '/');
+	const asked = page.waitForRequest(/about\/__data\.json/);
+	await page.click('#about');
+	await asked;
+	await page.click('#to-ar');
+	await expect(page.locator('#loading')).toHaveText('true');
+	await expect(page).toHaveURL('/about');
+	await expect(page.locator('h1')).toHaveText('من نحن');
+	await expect(page.locator('#loading')).toHaveText('false');
+	expect(await clicks(page)).toBe('1');
+});
+
+test('unknown pages switch too, in this tab and the others', async ({ page, context, console }) => {
+	await open(page, '/nowhere?lang=fr');
+	await expect(page.locator('h1')).toHaveText('404 Pas ici');
+	const other = await context.newPage();
+	await open(other, '/nowhere');
+	await page.click('#to-ar');
+	await expect(page.locator('h1')).toHaveText('404 ليس هنا');
+	await expect(page).toHaveURL('/nowhere');
+	await expect(other.locator('h1')).toHaveText('404 ليس هنا');
+	await hydrated(page);
+	await page.click('#to-en');
+	await expect(page.locator('h1')).toHaveText('404 Not here');
+	console.splice(0, Infinity, ...console.filter((message) => !message.includes('404')));
+});
+
 test('a switch reaches the other tabs, and only those it changes', async ({ page, context }) => {
 	await open(page, '/about');
 	const other = await context.newPage();

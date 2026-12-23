@@ -515,6 +515,32 @@ describe('createI18nHandle — cookie mode', () => {
 		expect(set[0].opts.httpOnly).toBe(false);
 	});
 
+	it("leaves the cookie of a data request, which a hovered link makes too, to the browser", async () => {
+		setCookieConfig();
+		const saved = (event: RequestEvent) => (event.cookies as unknown as { __set: unknown[] }).__set;
+		const localeOf = (event: RequestEvent) => (event.locals as { i18n: { locale: string } }).i18n.locale;
+		const handle = createI18nHandle();
+		const request = (url: string, kind: object, resolve: () => Promise<unknown> = async () => {}) => {
+			const event = Object.assign(makeEvent(url, { cookies: makeCookies({ locale: 'en' }) }), kind);
+			const response = async () => (await resolve(), new Response('ok'));
+			return Promise.resolve(handle({ event, resolve: response as never })).then(() => event);
+		};
+		const sub = { isSubRequest: true };
+
+		// The requests its loads make are in that locale all the same, and don't save it either.
+		const inner: RequestEvent[] = [];
+		const page = await request('http://x/about?lang=fr', { isDataRequest: true }, async () => {
+			inner.push(await request('http://x/api', sub, async () => inner.push(await request('http://x/deep', sub))));
+			inner.push(await request('http://x/api?lang=fr', sub));
+		});
+		expect([page, ...inner].map(localeOf)).toEqual(['fr', 'fr', 'fr', 'fr']);
+		expect([page, ...inner].flatMap(saved)).toEqual([]);
+
+		// The next request isn't concerned, and a page load still saves its own.
+		expect(localeOf(await request('http://x/api', sub))).toBe('en');
+		expect(saved(await request('http://x/about?lang=fr', {}))).toHaveLength(1);
+	});
+
 	it('gives the cookie the attributes of cookieOptions', async () => {
 		const cookieOptions = { path: '/app', domain: 'example.com', sameSite: 'strict', maxAge: 60 } as const;
 		setCurrentConfig(normalizeConfig({ mode: 'cookie', cookieOptions, locales: { en: {}, fr: {} } }));
