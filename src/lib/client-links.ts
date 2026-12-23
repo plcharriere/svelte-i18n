@@ -7,17 +7,27 @@ import {
 	localizeLink,
 	localizePath,
 	LOCALIZED_ACTION_ATTR,
+	LOCALIZED_FORMACTION_ATTR,
 	LOCALIZED_HREF_ATTR
 } from './path-locale.ts';
 import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
-// Path mode, in the browser: keep `<a href>` and `<form action>` pointing at the active locale.
+// Path mode, in the browser: keep `<a href>`, `<form action>` and `formaction` pointing at the active
+// locale.
 // The SSR HTML arrives localized (ssr-rewrite.ts); this covers locale switches, links rendered
 // after hydration, and hrefs Svelte updates. Links are localized in the DOM rather than at
 // navigation time so that hover, copy-link, middle-click and SvelteKit's preloading all see the
 // localized URL, and a click keeps its `data-sveltekit-*` options.
 
 type LinkElement = Pick<Element, 'getAttribute' | 'setAttribute' | 'removeAttribute'>;
+
+type LinkAttr = 'href' | 'action' | 'formaction';
+const MARKERS: Record<LinkAttr, string> = {
+	href: LOCALIZED_HREF_ATTR,
+	action: LOCALIZED_ACTION_ATTR,
+	formaction: LOCALIZED_FORMACTION_ATTR
+};
+const LINKS = 'a[href], form[action], button[formaction], input[formaction]';
 
 // The localized value each element was given, to tell it from a link the app sets on it later.
 const written = new WeakMap<LinkElement, string>();
@@ -37,7 +47,7 @@ export function rewriteLinks(
 	current: LocaleCode,
 	config: ResolvedI18nConfig
 ): void {
-	for (const el of root.querySelectorAll('a[href], form[action]')) {
+	for (const el of root.querySelectorAll(LINKS)) {
 		rewriteElement(el, current, config);
 	}
 }
@@ -46,6 +56,9 @@ function rewriteElement(el: Element, current: LocaleCode, config: ResolvedI18nCo
 	// `localName`, not `tagName`: SVG `<a>` elements are links too.
 	if (el.localName === 'a') rewriteAnchor(el, current, config);
 	else if (el.localName === 'form') rewriteLink(el, 'action', current, config);
+	else if (el.localName === 'button' || el.localName === 'input') {
+		rewriteLink(el, 'formaction', current, config);
+	}
 }
 
 /**
@@ -78,7 +91,7 @@ export function observeLinks(
 		subtree: true,
 		childList: true,
 		attributes: true,
-		attributeFilter: ['href', 'action', 'download', 'rel']
+		attributeFilter: ['href', 'action', 'formaction', 'download', 'rel']
 	});
 	return () => observer.disconnect();
 }
@@ -104,11 +117,11 @@ export function rewriteAnchor(
 /** If an element was localized by us, restore its original value and drop the marker. */
 function restoreLink(
 	el: LinkElement,
-	attr: 'href' | 'action',
+	attr: LinkAttr,
 	current: LocaleCode,
 	config: ResolvedI18nConfig
 ): void {
-	const marker = attr === 'href' ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
+	const marker = MARKERS[attr];
 	const original = el.getAttribute(marker);
 	if (original === null) return;
 	if (el.getAttribute(attr) === writtenValue(el, original, current, config)) {
@@ -120,11 +133,11 @@ function restoreLink(
 /** Apply `localizeLink` to an element's `href` / `action`, keeping its `data-i18n-*` marker in step. */
 function rewriteLink(
 	el: LinkElement,
-	attr: 'href' | 'action',
+	attr: LinkAttr,
 	current: LocaleCode,
 	config: ResolvedI18nConfig
 ): void {
-	const marker = attr === 'href' ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
+	const marker = MARKERS[attr];
 	const value = el.getAttribute(attr);
 	const original = el.getAttribute(marker);
 	if (value === null) {

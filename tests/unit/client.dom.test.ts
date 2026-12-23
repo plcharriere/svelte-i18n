@@ -51,6 +51,8 @@ describe('<I18n /> in path mode', () => {
 		expect(attr('static')).toBe('/fr/cart');
 		expect(attr('static', 'data-i18n-href')).toBe('/cart');
 		expect(attr('form', 'action')).toBe('/fr/search');
+		expect(attr('button', 'formaction')).toBe('/fr/search?/save');
+		expect(attr('submit', 'formaction')).toBe('/fr/search?/draft');
 		expect(attr('switcher')).toBe('/es/cart');
 		expect(attr('file')).toBe('/brochure.pdf');
 	});
@@ -156,6 +158,19 @@ describe('<I18n /> in path mode', () => {
 		await settle();
 		expect((await to('/cart'))[0]).toBe('/cart');
 		history.replaceState(null, '', '/');
+	});
+
+	it("keeps a button's formaction in the locale when it changes, and across switches", async () => {
+		document.getElementById('button')!.setAttribute('formaction', '/search?/other');
+		await settle();
+		expect(attr('button', 'formaction')).toBe('/fr/search?/other');
+		page.data = pageData('es');
+		await settle();
+		expect(attr('button', 'formaction')).toBe('/es/search?/other');
+		page.data = pageData('en');
+		await settle();
+		expect(attr('button', 'formaction')).toBe('/search?/other');
+		expect(attr('button', 'data-i18n-formaction')).toBeNull();
 	});
 
 	it('stops localizing once unmounted', async () => {

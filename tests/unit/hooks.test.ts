@@ -307,6 +307,24 @@ describe('createI18nHandle — path mode', () => {
 		expect(transformedHtml).toContain('href="/fr/docs" data-i18n-href="/docs"');
 	});
 
+	it("localizes a button's own formaction, which wins over the form's action", async () => {
+		setPathConfig();
+		const run = async (html: string) => (await callHandle(makeEvent('http://x/fr/form'), html)).transformedHtml;
+		expect(
+			await run('<button type="submit" formaction="/form?/bad">x</button><input type="submit" formaction="../other">')
+		).toBe(
+			'<button type="submit" formaction="/fr/form?/bad" data-i18n-formaction="/form?/bad">x</button>' +
+				'<input type="submit" formaction="/fr/other" data-i18n-formaction="/other">'
+		);
+		// After an attribute that needs a proper look.
+		expect(await run(`<button title="a > b <a href='/x'>" FORMACTION="/save">`)).toBe(
+			`<button title="a > b <a href='/x'>" formaction="/fr/save" data-i18n-formaction="/save">`
+		);
+		for (const same of ['<button formaction="?/bad">', '<button formaction="/es-x">'.replace('/es-x', '/fr/x'), '<button class="a" action="/x" href="/y">', '<input value="/x">', '<buttons formaction="/x">']) {
+			expect(await run(same)).toBe(same);
+		}
+	});
+
 	it('only touches href/action attributes inside <a>/<form> tags', async () => {
 		setPathConfig();
 		const event = makeEvent('http://x/fr/about');

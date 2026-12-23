@@ -17,7 +17,10 @@
 <a id="dynamic" {href}>dynamic</a>
 <a id="switcher" href="/es/cart">es</a>
 <a id="file" href="/brochure.pdf" download>file</a>
-<form id="form" action="/search"></form>
+<form id="form" action="/search">
+	<button id="button" formaction="/search?/save">save</button>
+	<input id="submit" type="submit" formaction="/search?/draft" />
+</form>
 {#if late}
 	<nav>
 		<a id="late" href="/late?x=1#h">late</a>

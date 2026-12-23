@@ -76,7 +76,7 @@ function generate(rand: () => number): string {
 		}
 		if (r < 0.38) {
 			const action = pick(['/search', '?/act', '/fr/search', '']);
-			return `<form${attr()} action="${action}" method="post"${attr()}><input name="q"></form>`;
+			return `<form${attr()} action="${action}" method="post"${attr()}><input name="q"><button${attr()} formaction="${pick(['/search?/a', '?/b', '/es/x', ''])}"${attr()}>go</button></form>`;
 		}
 		if (r < 0.46) return pick(['<!--[-->', '<!--]-->', '<!---->', '<!--[-1-->', '<!--x4ohcf-->']);
 		if (r < 0.5) return `<!-- note <a href="/in-comment">c</a> -->`;
@@ -96,7 +96,7 @@ function generate(rand: () => number): string {
 const elements = (html: string) => [
 	...new DOMParser()
 		.parseFromString(`<!doctype html><html><body>${html}</body></html>`, 'text/html')
-		.querySelectorAll('a, form')
+		.querySelectorAll('a, form, button')
 ];
 
 it('rewrites links as a DOM parser reads them, on generated markup', () => {
@@ -116,8 +116,8 @@ it('rewrites links as a DOM parser reads them, on generated markup', () => {
 			const el = before[i];
 			const got = after[i];
 			const anchor = el.localName === 'a';
-			const name = anchor ? 'href' : 'action';
-			const marker = anchor ? 'data-i18n-href' : 'data-i18n-action';
+			const name = anchor ? 'href' : el.localName === 'form' ? 'action' : 'formaction';
+			const marker = `data-i18n-${name}`;
 			const value = el.getAttribute(name);
 			const file =
 				anchor && (el.getAttribute('download') !== null || isExternalRel(el.getAttribute('rel')));

@@ -6,6 +6,7 @@ import {
 	localizeHref,
 	localizeLink,
 	LOCALIZED_ACTION_ATTR,
+	LOCALIZED_FORMACTION_ATTR,
 	LOCALIZED_HREF_ATTR,
 	splitHref
 } from './path-locale.ts';
@@ -14,7 +15,8 @@ import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 // --- Links -------------------------------------------------------------------------------------
 
 // What the pass over the HTML stops at:
-// 1. `<a>` and `<form>`, to read their attributes;
+// 1. elements that hold a link, to read their attributes: `<a>`, `<form>`, and the few `<button>` and
+//    `<input>` with a `formaction`;
 // 2. elements that contain text, not markup: that text is skipped;
 // 3. any other tag, unless its attributes are plain to see (values without `<` or `>`, quotes around
 //    whole values): they are skipped, so that a tag written in one of them isn't taken for a tag;
@@ -23,7 +25,15 @@ import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 // Nothing is scanned twice, and no part of the pattern can match a text in two ways, so the pass is
 // linear on any input.
 const TAG_RE =
-	/<(?:(a|form)(?=[\s/>])|(script|style|textarea|title)(?=[\s/>])|([a-z])(?![^<>"'=]*(?:=\s*(?:"[^"<>]*"|'[^'<>]*'|[^\s"'<>])[^<>"'=]*)*>)|(!--)(?![^<>]{0,16}-->))/gi;
+	/<(?:(a|form|(?:button|input)(?=[^<>]*formaction))(?=[\s/>])|(script|style|textarea|title)(?=[\s/>])|([a-z])(?![^<>"'=]*(?:=\s*(?:"[^"<>]*"|'[^'<>]*'|[^\s"'<>])[^<>"'=]*)*>)|(!--)(?![^<>]{0,16}-->))/gi;
+// A button that 3. stopped at: its `formaction` may come after the odd attribute.
+const BUTTON_RE = /(button|input)(?=[\s/>])/iy;
+const LINK_ATTRS: Record<string, [name: string, marker: string]> = {
+	a: ['href', LOCALIZED_HREF_ATTR],
+	form: ['action', LOCALIZED_ACTION_ATTR],
+	button: ['formaction', LOCALIZED_FORMACTION_ATTR],
+	input: ['formaction', LOCALIZED_FORMACTION_ATTR]
+};
 const RAW_TEXT_END: Record<string, RegExp> = {
 	script: /<\/script(?=[\s/>])/gi,
 	style: /<\/style(?=[\s/>])/gi,
@@ -39,7 +49,7 @@ const ATTRS_RE =
 	/[^\s/>]*(?:[\s/]*[^\s/>][^\s=/>]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>][^\s>]*))?)*[\s/]*/y;
 
 /**
- * Localize the `<a href>` and `<form action>` app paths in rendered HTML for the active
+ * Localize the `<a href>`, `<form action>` and `formaction` app paths in rendered HTML for the active
  * (non-default) locale, following `localizeLink`, the rule the client applies too. Anchors with
  * `download` or `rel="external"` are skipped: they point at files or other apps, which no locale
  * prefix serves (`/fr/brochure.pdf` would 404). Each rewritten element keeps its original value in
@@ -69,7 +79,13 @@ export function rewriteLinks(
 			TAG_RE.lastIndex = end + 3;
 			continue;
 		}
-		if (tag[1] === undefined) {
+		let name: string | undefined = tag[1];
+		if (tag[3] !== undefined) {
+			BUTTON_RE.lastIndex = tag.index + 1;
+			name = BUTTON_RE.exec(html)?.[1];
+			if (name) TAG_RE.lastIndex = BUTTON_RE.lastIndex;
+		}
+		if (name === undefined) {
 			ATTRS_RE.lastIndex = TAG_RE.lastIndex;
 			ATTRS_RE.exec(html);
 			TAG_RE.lastIndex = ATTRS_RE.lastIndex;
@@ -81,9 +97,8 @@ export function rewriteLinks(
 			}
 			continue;
 		}
-		const isAnchor = tag[1].length === 1; // `a`, not `form`
-		const attrName = isAnchor ? 'href' : 'action';
-		const marker = isAnchor ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
+		const [attrName, marker] = LINK_ATTRS[name.toLowerCase()];
+		const isAnchor = attrName === 'href';
 		let found: { start: number; end: number; quote: string; value: string } | undefined;
 		let skip = false;
 		// As in a browser, the first of a repeated attribute is the one that counts.

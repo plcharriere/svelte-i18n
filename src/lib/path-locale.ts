@@ -135,6 +135,8 @@ export function isExternalRel(rel: string | null): boolean {
 export const LOCALIZED_HREF_ATTR = 'data-i18n-href';
 /** Same, for a `<form action>`. */
 export const LOCALIZED_ACTION_ATTR = 'data-i18n-action';
+/** Same, for the `formaction` of a `<button>` or `<input>`, used instead of its form's action. */
+export const LOCALIZED_FORMACTION_ATTR = 'data-i18n-formaction';
 
 /**
  * The one rule for localizing an `<a href>` / `<form action>`, shared by the SSR rewrite and the
