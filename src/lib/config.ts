@@ -107,6 +107,7 @@ export function normalizeConfig<L extends LocalesMap>(
 		seoOrigin: seo.origin === undefined ? undefined : checkOrigin(seo.origin),
 		seoKeepParams: seo.keepParams ?? [],
 		timeZone: config.timeZone === undefined ? undefined : checkTimeZone(config.timeZone),
+		detectLocale: config.detectLocale ?? false,
 		syncTabs: config.syncTabs ?? true,
 		syncChannel: config.syncChannel ?? 'svelte-i18n',
 		warnings: config.warnings ?? true,

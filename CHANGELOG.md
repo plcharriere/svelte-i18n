@@ -21,6 +21,7 @@ Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay o
 - `translator(data)`: a `t()` for universal loads (`+page.ts`, `+layout.ts`).
 - `getI18nPageData(event)` for the root layout load.
 - `paths.base` support, and links and redirects built with SvelteKit's `resolve()`.
+- `detectLocale`, in cookie mode: first visits use the browser's language (`Accept-Language`).
 - `timeZone`, so that dates don't change when a page hydrates.
 - `seo: { origin, keepParams }`.
 - `warnings: false`, to silence diagnostics.

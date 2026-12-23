@@ -204,8 +204,9 @@ Requirements for cookie mode:
 - If a valid `lang` query parameter is present, the library must persist that locale choice into the locale cookie.
 - While prerendering, where a page has no query string, the `lang` parameter must be treated as absent.
 - The active locale must be resolved from a cookie when available.
-- If no locale cookie is available, the library must use the default language.
-- Unprefixed routes such as `/` and `/about` may render different locales depending on the resolved cookie value. Pages must therefore be sent with `Vary: Cookie`.
+- If no locale cookie is available, the library must use the default language, or, with `detectLocale: true`, the configured locale that suits the request's `Accept-Language` best: for each language by preference, that locale, a more general one, or a variant of the same language, in the script the visitor reads if there is one.
+- A detected locale must not be persisted: the cookie holds the visitor's own choice, which must always win.
+- Unprefixed routes such as `/` and `/about` may render different locales depending on the resolved cookie value. Pages must therefore be sent with `Vary: Cookie`, and `Accept-Language` when it is used.
 
 ### Domain Mode
 
@@ -262,6 +263,7 @@ Path mode, cookie mode, and domain mode should be treated as distinct configurat
 - `domainFallback?: 'default' | '404'` — behavior in `domain` mode when the request host matches no configured locale. `'default'` serves the default language; `'404'` returns a 404. Defaults to `'default'`.
 - `seo?: boolean | { origin?: string; keepParams?: string[] }` — gate and options for the SEO helper defined in §12. When `false`, `getSeoLinks()` returns `undefined` so callers can wire `seo: getSeoLinks(...)` unconditionally without emitting tags. Defaults to `true`.
 - `timeZone?: string` — IANA time zone for dates and times in messages. Defaults to each machine's own. An unknown zone must be rejected at initialization.
+- `detectLocale?: boolean` — in `cookie` mode, use the browser's language until the visitor has a locale cookie. Defaults to `false`. No effect outside cookie mode, where the URL decides.
 - `syncTabs?: boolean` — cross-tab locale sync via `BroadcastChannel` in `cookie` mode. Defaults to `true`. No effect outside cookie mode.
 - `syncChannel?: string` — `BroadcastChannel` name used when `syncTabs` is enabled. Defaults to `'svelte-i18n'`.
 - `defaultLocalePath?: 'redirect' | 'allow' | '404'` — path mode: what a request for the default locale's prefixed URL (`/en/about`) gets. `'redirect'` (301, or 308 for non-GET requests) to the unprefixed URL, `'allow'` serves both, `'404'` rejects it. Defaults to `'redirect'`.

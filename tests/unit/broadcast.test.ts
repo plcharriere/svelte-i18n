@@ -77,6 +77,7 @@ function makeConfig(
 		domainFallback: 'default' as const,
 		seo: true,
 		seoKeepParams: [],
+		detectLocale: false,
 		syncTabs: overrides.syncTabs ?? true,
 		syncChannel: overrides.syncChannel ?? 'svelte-i18n',
 		warnings: true,

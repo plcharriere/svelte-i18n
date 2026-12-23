@@ -531,6 +531,13 @@ describe('createI18nHandle — cookie mode', () => {
 		const json = Response.json({ a: 1 });
 		const out = await createI18nHandle()({ event: makeEvent('http://x/api'), resolve: (async () => json) as never });
 		expect(out).toBe(json);
+		// With detectLocale the page depends on the browser's languages too.
+		setCurrentConfig(normalizeConfig({ mode: 'cookie', detectLocale: true, locales: { en: {}, fr: {} } }));
+		const detected = makeEvent('http://x/about', { headers: { 'accept-language': 'fr-CH' } });
+		expect((await callHandle(detected)).response.headers.get('vary')).toBe('Cookie, Accept-Language');
+		expect((detected.locals as { i18n: { locale: string } }).i18n.locale).toBe('fr');
+		expect((detected.cookies as unknown as { __set: unknown[] }).__set).toEqual([]);
+		setCookieConfig();
 		const own = new Response('<p>', { headers: { 'content-type': 'text/html', vary: 'Accept, cookie' } });
 		const same = await createI18nHandle()({ event: makeEvent('http://x/q'), resolve: (async () => own) as never });
 		expect(same.headers.get('vary')).toBe('Accept, cookie');

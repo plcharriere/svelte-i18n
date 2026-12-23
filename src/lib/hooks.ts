@@ -142,17 +142,21 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 			throw error;
 		}
 		if (localized) return localizeRedirect(response, event, code, config);
-		return config.mode === 'cookie' ? varyOnCookie(response) : response;
+		return config.mode === 'cookie' ? varyOnLocale(response, config) : response;
 	};
 }
 
-/** Cookie mode: one URL has a page per locale, so a shared cache that keeps pages must be told the
- *  cookie picks which. Data requests are never cached by SvelteKit. */
-function varyOnCookie(response: Response): Response {
+/** Cookie mode: one URL has a page per locale, so a shared cache that keeps pages must be told what
+ *  picks it. Data requests are never cached by SvelteKit. */
+function varyOnLocale(response: Response, config: ResolvedI18nConfig): Response {
 	if (!response.headers.get('content-type')?.startsWith('text/html')) return response;
-	if (/(?:^|[\s,])(?:cookie|\*)(?:[\s,]|$)/i.test(response.headers.get('vary') ?? '')) return response;
+	const vary = (response.headers.get('vary') ?? '').toLowerCase().split(/[\s,]+/);
+	const missing = ['Cookie', ...(config.detectLocale ? ['Accept-Language'] : [])].filter(
+		(name) => !vary.includes('*') && !vary.includes(name.toLowerCase())
+	);
+	if (missing.length === 0) return response;
 	const headers = new Headers(response.headers);
-	headers.append('vary', 'Cookie');
+	headers.append('vary', missing.join(', '));
 	const { status, statusText } = response;
 	return new Response(response.body, { status, statusText, headers });
 }

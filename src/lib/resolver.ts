@@ -1,4 +1,5 @@
 import type { RequestEvent } from '@sveltejs/kit';
+import { localeFromHeader } from './accept-language.ts';
 import { extractPathLocale } from './path-locale.ts';
 import { hasLocale } from './config.ts';
 import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
@@ -43,7 +44,12 @@ export function resolveCookieLocale(
 	if (hasLocale(config, cookie)) {
 		return { code: cookie };
 	}
-	return { code: config.defaultLocale };
+	// No choice yet. The guess isn't persisted: the cookie holds what the visitor chose, and until
+	// then the site follows their browser.
+	const detected = config.detectLocale
+		? localeFromHeader(event.request.headers.get('accept-language'), config)
+		: undefined;
+	return { code: detected ?? config.defaultLocale };
 }
 
 /** A query parameter of the request, or `null` while prerendering: a prerendered page has no

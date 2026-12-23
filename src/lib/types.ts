@@ -71,6 +71,12 @@ export type I18nConfig<L extends LocalesMap = LocalesMap> = {
 	 */
 	timeZone?: string;
 	/**
+	 * Cookie mode only: until the visitor has a locale cookie, use the language their browser asks for
+	 * (`Accept-Language`) instead of the default locale. The guess sets no cookie. Ignored in
+	 * path/domain modes, where the URL decides. Defaults to `false`.
+	 */
+	detectLocale?: boolean;
+	/**
 	 * Cross-tab locale sync via `BroadcastChannel`. Cookie mode only —
 	 * ignored in path/domain modes. Defaults to `true`.
 	 */
@@ -105,6 +111,7 @@ export type ResolvedI18nConfig = {
 	seoOrigin?: string;
 	seoKeepParams: string[];
 	timeZone?: string;
+	detectLocale: boolean;
 	syncTabs: boolean;
 	syncChannel: string;
 	warnings: boolean;

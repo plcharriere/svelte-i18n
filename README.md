@@ -266,7 +266,8 @@ URLs stay the same across locales (`/about`). The active locale is read from a c
 
 - **Best for:** apps where URL stability matters (auth flows, shared links, deep-linked state) and SEO per-language isn't a priority.
 - **Switching:** `setLocale('fr')` writes the cookie and re-runs server loads in the new locale. The page switches when the new locale's data arrives, so there's no flash of fallback text.
-- **Caching:** pages are sent with `Vary: Cookie`, since one URL has a page per locale.
+- **First visit:** without a cookie, visitors get the default locale. With `detectLocale: true`, they get the one their browser asks for (`Accept-Language`): `fr-CH` finds `fr`, `pt-PT` finds `pt-BR`, and a language you don't have gives the default. The guess sets no cookie, so the site follows the browser until `setLocale()` or `?lang=` makes a choice, which then always wins. The other modes ignore it: there, the URL decides.
+- **Caching:** pages are sent with `Vary: Cookie`, since one URL has a page per locale, and with `Accept-Language` too under `detectLocale`.
 - **Cross-tab sync:** when a tab calls `setLocale`, every other tab on the same origin updates automatically via `BroadcastChannel`. Toggle with `syncTabs: false`; rename the channel with `syncChannel: 'my-app'` if you need to isolate from another app sharing the origin.
 
 ### `domain`
@@ -288,6 +289,7 @@ createI18n({
 
   strict: false,             // throw instead of warn on missing keys / params / fallbacks
   cookieName: 'locale',      // cookie mode only
+  detectLocale: false,       // cookie mode only — `true`: first visits use the browser's language
   domainFallback: 'default', // 'default' | '404' (domain mode)
   seo: true,                 // `false` to suppress getSeoLinks() output, or options:
                              // { origin: 'https://example.com', keepParams: ['page'] }
