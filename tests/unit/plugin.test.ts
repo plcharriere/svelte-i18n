@@ -19,11 +19,11 @@ function setup(plugin: Plugin) {
 }
 
 function transform(plugin: Plugin, id: string, code: string) {
-	const fn = plugin.transform as (
+	const fn = plugin.transform as unknown as (
 		code: string,
 		id: string
 	) => { code: string; map: null } | undefined;
-	return fn(code, id);
+	return fn.call({}, code, id);
 }
 
 function getManifest(plugin: Plugin): { routes: Record<string, string[]> } {
@@ -371,7 +371,7 @@ describe('svelteI18n plugin — manifest extraction', () => {
 		it('count member calls and ternaries, reported once per call across rebuilds', () => {
 			file(
 				'src/routes/+page.svelte',
-				"<script>import { t } from 'x'; i18n.t(key); t(ok ? 'a' : 'b');</script>"
+				"<script>import { t } from 'x'; i18n.t(key); t(ok ? 'a' : other);</script>"
 			);
 			const plugin = svelteI18n();
 			setupWithLogger(plugin);
@@ -682,10 +682,198 @@ describe('svelteI18n plugin — calls and imports it used to miss', () => {
 	});
 
 	it('ships everything for arguments it cannot read, whatever they start with', () => {
-		for (const arg of ["(ok ? 'a.x' : 'a.y')", "!ok ? 'b.x' : 'b.y'", "[...parts].join('.')"]) {
+		for (const arg of ["(ok ? 'a.x' : y)", "x ?? 'b.y'", "[...parts].join('.')", '!ok']) {
 			file('src/routes/+page.svelte', `<script>import { t } from '#lib/i18n';</script><p>{t(${arg})}</p>`);
 			expect(scan().routes['/'], arg).toEqual(['*']);
 		}
+	});
+
+	it('reads both sides of a ternary, nested, prefixed or in parentheses', () => {
+		const cases: Record<string, string[]> = {
+			"ok ? 'a.x' : 'a.y'": ['a.x', 'a.y'],
+			"(!ok ? 'b.x' : 'b.y'), { n: 1 }": ['b.x', 'b.y'],
+			"a?.b ?? c ? 'x' : d ? 'y' : `z.${k}`": ['x', 'y', 'z.*'],
+			"ok ? (x ? 'p' : 'q') : 'r' as Key": ['p', 'q', 'r'],
+			"s === '?' ? 'k1' : 'k2:x'": ['k1', 'k2:x']
+		};
+		for (const [arg, keys] of Object.entries(cases)) {
+			file('src/routes/+page.svelte', `<script>import { t } from '#lib/i18n';</script><p>{t(${arg})}</p>`);
+			const { routes, warnings } = scan();
+			expect(routes['/'], arg).toEqual(keys);
+			expect(warnings).toEqual([]);
+		}
+	});
+
+	describe('a t it cannot follow', () => {
+		const i18n = "export const { t, translator } = createI18n({});\nexport const i18n = createI18n({});";
+		const page = (script: string, markup = '') =>
+			file('src/routes/+page.svelte', `<script lang="ts">import { t } from '../i18n';\n${script}</script>\n${markup}`);
+
+		it('ships everything, with a warning at the line, when t is passed on instead of called', () => {
+			const cases: [script: string, markup: string][] = [
+				["import { menu } from './menu';", '{#each menu(t) as m}{m}{/each}'],
+				['', "{['a.b'].map(t)}"],
+				["label(t, 'a.b');", ''],
+				['', '<Child {t} />'],
+				['', '<Child translate={t} />'],
+				["setContext('i18n', { t });", ''],
+				["const api = { t, other: 1 };", ''],
+				['', '{ok ? t : other}']
+			];
+			for (const [script, markup] of cases) {
+				file('src/i18n.ts', i18n);
+				page(script, markup);
+				const { routes, warnings } = scan();
+				expect(routes['/'], script + markup).toEqual(['*']);
+				expect(warnings, script + markup).toHaveLength(1);
+				expect(warnings[0]).toContain('passed on instead of called');
+				expect(warnings[0]).toContain(`+page.svelte:${markup ? 3 : 2}:`);
+			}
+		});
+
+		it('ships everything for an import() whose module is not named, except a locale loader', () => {
+			file('src/i18n.ts', 'export const { t } = createI18n({ load: (c) => import(`./locales/${c}.ts`) });');
+			page('', "{t('a')}{#await import(`./panels/${name}.svelte`) then P}<P.default />{/await}");
+			const { routes, warnings } = scan();
+			expect(routes['/']).toEqual(['*']);
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain('import(`./panels/${name}.svelte`)');
+			page('', "{t('a')}");
+			expect(scan()).toEqual({ routes: { '/': ['a'] }, warnings: [] });
+		});
+
+		it('ships everything for a translator() used on the spot', () => {
+			for (const use of ["translator(await parent())('home.title')", '({ t: translator(data) })']) {
+				file('src/i18n.ts', i18n);
+				page('');
+				file('src/routes/+page.ts', `import { translator } from '../i18n';\nexport const load = async ({ parent, data }) => { return ${use}; };`);
+				expect(scan().routes['/'], use).toEqual(['*']);
+			}
+		});
+
+		it('never loses a call to a misread file: names like <StyledCard>, slashes that divide', () => {
+			file('src/i18n.ts', i18n);
+			for (const [script, markup] of [
+				['', '<StyledCard>{t(key)}</StyledCard>'],
+				['', "<StyleGuide />\n<p>{t(key)}</p><p>{t(ok ? 'a' : 'b')}</p>"],
+				['', '<style-switcher>{t(key)}</style-switcher>'],
+				['', "<ScriptTag src='x' /> <p>Don't worry</p><p>{t(key)}</p>"],
+				['', '<p>{w! / h} {t(key)}</p>'],
+				['', '<li>{i++ / total} {t(key)}</li>'],
+				['const ratio = w! / h; const label = t(key); // w/h', ''],
+				['const half = of / 2; const l = t(key); // 1/2', '']
+			]) {
+				page(script, markup);
+				expect(scan().routes['/'], script + markup).toEqual(['*']);
+			}
+			page('', "{#if !/^a/.test(x)}{t('a')}{/if}<style>p { color: red }</style>{t('b')}");
+			expect(scan()).toEqual({ routes: { '/': ['a', 'b'] }, warnings: [] });
+		});
+
+		it('ships everything when t is passed on through an object, a binding or a wrapper', () => {
+			file('src/lib/menu.ts', 'export const menu = (t) => ITEMS.map((i) => t(i.key));');
+			for (const script of [
+				'menu(i18n.t);',
+				'const { t } = i18n; menu(t);',
+				'const t = i18n.t; menu(t);',
+				"const { t } = getContext('i18n'); menu(t);",
+				'const { t } = i18n; items.map(t.bind(null));',
+				"import { t } from '@acme/i18n'; menu(t);",
+				"import tr from '../lib/default'; tr('home.title');",
+				"import { tr } from '../lib/wrap'; tr('home.title');"
+			]) {
+				file('src/i18n.ts', i18n);
+				file('src/lib/default.ts', "export { t as default } from '../i18n';");
+				file('src/lib/wrap.ts', "import { t } from '../i18n';\nexport function tr(...args) { return t(...args); }");
+				file('src/routes/+page.svelte', `<script>import { i18n } from '../i18n'; import { menu } from '../lib/menu'; ${script}</script>`);
+				const { routes, warnings } = scan();
+				expect(routes['/'], script).toEqual(['*']);
+				expect(warnings, script).toHaveLength(1);
+			}
+		});
+
+		it('knows a parameter named t, as Svelte transitions have, from the translator', () => {
+			file('src/i18n.ts', i18n);
+			page(
+				[
+					'const fade = () => ({ css: (t: number) => `opacity: ${t}; top: ${1 - t}px`, tick: (t) => { move(t); } });',
+					'function ease(t: number) { return t * t; }',
+					'const linear = t => t'
+				].join('\n'),
+				"{t('a')}"
+			);
+			expect(scan()).toEqual({ routes: { '/': ['a'] }, warnings: [] });
+			page('const linear = (t) => t\nmenu(t)', "{t('a')}"); // the last one is the translator
+			expect(scan().routes['/']).toEqual(['*']);
+		});
+
+		it('leaves other values named t alone', () => {
+			file('src/i18n.ts', i18n);
+			page(
+				[
+					"const ids = todos.map((t) => t.id).concat(tags.map(t => t['x']));",
+					'const o = { t: 1 }; type T = typeof t;',
+					'function ease(t: number) { return 1 - t; }',
+					"// t is great, keys.map(t)",
+					"const s = 'press t to translate';"
+				].join('\n').replace('return 1 - t;', "return 1;"),
+				"{#each tags as t (t.id)}{t.name}{/each}<p title=\"t\">Press t (or T) // {i18nT}</p>{t('a')}"
+			);
+			expect(scan()).toEqual({ routes: { '/': ['a'] }, warnings: [] });
+			// `t` as a time, in a file that has nothing to do with translations.
+			file('src/routes/anim.ts', 'export const draw = ({ t }) => { const progress = t; paint(progress, t); };');
+			page("import './anim';", "{t('a')}");
+			expect(scan()).toEqual({ routes: { '/': ['a'] }, warnings: [] });
+		});
+	});
+
+	it('follows t under other names in the same file, and chained across files', () => {
+		const cases: Record<string, string> = {
+			"import { t } from '../i18n'; const tr = t;": "{tr('a.b')}",
+			"import { i18n } from '../i18n'; const t = i18n.t;": "{t('a.b')}",
+			"import { translate as tr } from '../lib/names';": "{tr('a.b')}",
+			"import { say } from '../lib/names';": "{say('a.b')}",
+			"import { t } from '../i18n';": "{t?.('a.b')}{t<'a.b'>('a.b')}"
+		};
+		file('src/i18n.ts', 'export const { t } = createI18n({});\nexport const i18n = createI18n({});');
+		file('src/lib/names.ts', "import { t, i18n } from '../i18n';\nexport { t as translate };\nexport const say = i18n.t;");
+		for (const [script, markup] of Object.entries(cases)) {
+			file('src/routes/+page.svelte', `<script lang="ts">${script}</script>${markup}`);
+			expect(scan(), script).toEqual({ routes: { '/': ['a.b'] }, warnings: [] });
+		}
+	});
+
+	it('reads a translator() with a type annotation, and import() with a comment', () => {
+		file('src/routes/+page.svelte', "<script>const P = import(/* @vite-ignore */ '../lib/Lazy.svelte');</script>");
+		file('src/lib/Lazy.svelte', "{t('lazy.title')}");
+		file('src/routes/+page.ts', "import { translator } from '../i18n';\nexport const load = async ({ parent }) => { const tr: Translate = translator(await parent()); return { x: tr('cart.title') }; };");
+		file('src/i18n.ts', 'export const { t, translator } = createI18n({});');
+		expect(scan()).toEqual({ routes: { '/': ['cart.title', 'lazy.title'] }, warnings: [] });
+	});
+
+	it('tells code from text: // in markup, regular expressions, closing blocks, nested templates', () => {
+		const cases: Record<string, string[]> = {
+			'<p>Ratio // {t(key)}</p>': ['*'],
+			'<p>/* {t(key)} */</p>': ['*'],
+			"{#if /['\"]/.test(x)}{t(key)}{/if}": ['*'],
+			"{#if a}{x / 2}{/if}<b>1/2</b>{t('a')}{/* t(key) */ ''}": ['a'],
+			"{`${a ? `it's ${t(key)}` : ''}`}": ['*'],
+			"<!-- {t(key)} -->{t('a')}{'// '}{t('b')}": ['a', 'b'],
+			"<style>a::before { content: '{t}' }</style>{t('a')}": ['a']
+		};
+		file('src/i18n.ts', 'export const { t } = createI18n({});');
+		for (const [markup, keys] of Object.entries(cases)) {
+			file('src/routes/+page.svelte', `<script>import { t } from '../i18n';</script>\n${markup}`);
+			expect(scan().routes['/'], markup).toEqual(keys);
+		}
+	});
+
+	it('resolves subpath imports with the conditions of a browser build', () => {
+		file('package.json', JSON.stringify({ imports: { '#x': { node: './src/x.server.ts', browser: './src/x.client.ts', default: './src/x.ts' } } }));
+		file('src/x.server.ts', "t('server')");
+		file('src/x.client.ts', "t('client')");
+		file('src/routes/+page.svelte', "<script>import '#x';</script>");
+		expect(scan().routes['/']).toEqual(['client']);
 	});
 
 	it('reads the prefix of a template whose interpolation spans lines', () => {
@@ -725,7 +913,7 @@ describe('svelteI18n plugin — calls and imports it used to miss', () => {
 		const { routes, warnings } = scan();
 		expect(routes['/']).toEqual(['heavy.title']);
 		expect(routes['/w']).toEqual(['*']);
-		expect(warnings[0]).toContain("doesn't follow import.meta.glob");
+		expect(warnings[0]).toContain("can't tell which files import.meta.glob(…) loads");
 	});
 
 	it('scans layout resets naming a group with a dot', () => {
@@ -796,6 +984,86 @@ describe('svelteI18n plugin — calls and imports it used to miss', () => {
 			`<script>import { label } from '#utils';</script><p>{label()}</p>`
 		);
 		expect(scan().routes['/']).toEqual(['util.label']);
+	});
+});
+
+describe('svelteI18n plugin — the page for unmatched URLs', () => {
+	it('lists the keys of the root layout and error page, not of deeper ones', () => {
+		file('src/routes/+layout.svelte', "<script>import './nav';</script>");
+		file('src/routes/nav.ts', "t('nav.home');");
+		file('src/routes/+error.svelte', "{t('errors.' + status)}");
+		file('src/routes/admin/+layout.svelte', "{t('admin.nav')}");
+		file('src/routes/admin/+page.svelte', "{t('admin.title')}");
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect((getManifest(plugin) as { notFound?: string[] }).notFound).toEqual(['errors.*', 'nav.home']);
+	});
+});
+
+describe('svelteI18n plugin — locale files in the browser build', () => {
+	type Resolve = (id: string, importer: string, o: { kind: string }) => Promise<string | undefined>;
+	const resolveWith = (plugin: Plugin, environment: string) => {
+		const { handler } = plugin.resolveId as unknown as { handler: Resolve };
+		const context = {
+			environment: { name: environment },
+			resolve: async (id: string) => ({ id: join(root, 'src', id) + '?x' })
+		};
+		return (id: string, kind: string, importer = 'src/i18n.ts') =>
+			handler.call(context, id, join(root, importer), { kind });
+	};
+
+	it("replaces the config's load() imports by an explanation, and nothing else", async () => {
+		file('src/i18n.ts', "export const { t } = createI18n({ locales: { fr: { load: () => import('./locales/fr') } } });");
+		file('src/routes/+page.svelte', "<script>const c = import('../locales/countries.fr');</script>");
+		const plugin = svelteI18n();
+		setup(plugin);
+		const client = resolveWith(plugin, 'client');
+		const stub = await client('./locales/fr.ts', 'dynamic-import');
+		expect((plugin.load as (id: string) => unknown)(stub!)).toMatch(/^throw new Error\(.*clientLocales: true/);
+		expect(await client('./Lazy.svelte', 'dynamic-import')).toBeUndefined();
+		expect(await client('./locales/fr.ts', 'import-statement')).toBeUndefined();
+		expect(await resolveWith(plugin, 'ssr')('./locales/fr.ts', 'dynamic-import')).toBeUndefined();
+		// A page loading its own data from the same folder.
+		expect(await client('./locales/countries.fr.ts', 'dynamic-import', 'src/routes/+page.svelte')).toBeUndefined();
+	});
+
+	it('says so when no locale file was left out, unless asked to keep them', async () => {
+		file('src/i18n.ts', 'createI18n({});');
+		for (const [options, use, expected] of [
+			[{}, false, 1],
+			[{}, true, 0],
+			[{ clientLocales: true }, false, 0]
+		] as const) {
+			const warnings: string[] = [];
+			const plugin = svelteI18n(options);
+			(plugin.configResolved as (cfg: unknown) => void)({ root, logger: { warn: (m: string) => warnings.push(m) } });
+			if (use) await resolveWith(plugin, 'client')('./locales/fr.ts', 'dynamic-import');
+			const buildEnd = plugin.buildEnd as (this: unknown, error?: Error) => void;
+			buildEnd.call({ environment: { name: 'ssr' } });
+			buildEnd.call({ environment: { name: 'client' } });
+			expect(warnings.filter((w) => w.includes('texts are public'))).toHaveLength(expected);
+		}
+	});
+
+	it('keeps the list of routes and keys out of the browser too', () => {
+		file('src/routes/admin/+page.svelte', "{t('admin.secret')}");
+		const plugin = svelteI18n();
+		setup(plugin);
+		const emit = plugin.transform as unknown as (code: string, id: string) => { code: string };
+		const code = (name: string) =>
+			emit.call({ environment: { name } }, "'@svelte-i18n-manifest-slot'", '/x/manifest.js').code;
+		expect(code('ssr')).toContain('admin.secret');
+		expect(code('client')).not.toContain('admin');
+	});
+
+	it('keeps them with clientLocales, and tells the library either way', async () => {
+		file('src/i18n.ts', 'createI18n({});');
+		const keep = svelteI18n({ clientLocales: true });
+		setup(keep);
+		expect(await resolveWith(keep, 'client')('./locales/fr.ts', 'dynamic-import')).toBeUndefined();
+		const flag = (plugin: Plugin) => (plugin.config as () => unknown)();
+		expect(flag(keep)).toEqual({ define: { __SVELTE_I18N_CLIENT_LOCALES__: 'true' } });
+		expect(flag(svelteI18n())).toEqual({ define: { __SVELTE_I18N_CLIENT_LOCALES__: 'false' } });
 	});
 });
 

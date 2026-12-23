@@ -26,6 +26,8 @@ export type I18nLocals = Required<Omit<I18nPageData, 'seo'>>;
 
 export interface I18nKeyManifest {
 	routes: Record<string, string[]>;
+	/** The keys of the page shown for a URL no route matches: the root layout and error page. */
+	notFound?: string[];
 }
 
 export interface I18nHandleOptions {
