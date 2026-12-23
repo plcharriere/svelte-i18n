@@ -9,6 +9,7 @@ const navigation = vi.hoisted(() => ({
 vi.mock('$app/navigation', () => navigation);
 
 import { createI18n } from '../../src/lib/create.ts';
+import { goto } from '../../src/lib/navigation.ts';
 import { page } from '../stubs/app-state.svelte.ts';
 import Links from '../fixtures/Links.svelte';
 
@@ -107,6 +108,54 @@ describe('<I18n /> in path mode', () => {
 		const pass = vi.fn();
 		onNavigate({ type: 'link', to: { url: new URL('http://localhost/fr/cart') }, willUnload: false, cancel: pass });
 		expect(pass).not.toHaveBeenCalled();
+	});
+
+	it('localizes links again after a stay on the default locale, which needs no watching', async () => {
+		page.data = pageData('en');
+		await settle();
+		app.reveal();
+		app.setHref('/contact');
+		await settle();
+		expect([attr('late'), attr('dynamic')]).toEqual(['/late?x=1#h', '/contact']);
+		page.data = pageData('es');
+		await settle();
+		expect([attr('late'), attr('dynamic')]).toEqual(['/es/late?x=1#h', '/es/contact']);
+		app.setHref('/about');
+		await settle();
+		expect(attr('dynamic')).toBe('/es/about');
+	});
+
+	it('repairs a link that was out of the document during a switch to the default locale', async () => {
+		const link = document.getElementById('static')!;
+		expect(attr('static')).toBe('/fr/cart');
+		const parent = link.parentNode!;
+		const next = link.nextSibling;
+		link.remove();
+		page.data = pageData('en');
+		await settle();
+		parent.insertBefore(link, next);
+		await settle();
+		expect(attr('static')).toBe('/cart');
+	});
+
+	it("goto() localizes the URL itself and keeps SvelteKit's options", async () => {
+		const options = { replace: true, reset: false, state: { a: 1 } };
+		const to = async (url: string | URL) => {
+			navigation.goto.mockClear();
+			await goto(url, options as never);
+			return navigation.goto.mock.calls[0] as unknown[];
+		};
+		history.replaceState(null, '', '/fr/list');
+		expect(await to('/cart?q=1#h')).toEqual(['/fr/cart?q=1#h', options]);
+		expect(await to(new URL('http://localhost/cart'))).toEqual(['/fr/cart', options]);
+		for (const url of ['/es/cart', '?q=2', 'https://other.test/x', '/fr/cart']) {
+			expect((await to(url))[0], url).toBe(url);
+		}
+		expect((await to('../cart'))[0]).toBe('/fr/cart'); // `/cart`, from `/fr/list`
+		page.data = pageData('en');
+		await settle();
+		expect((await to('/cart'))[0]).toBe('/cart');
+		history.replaceState(null, '', '/');
 	});
 
 	it('stops localizing once unmounted', async () => {

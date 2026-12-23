@@ -72,11 +72,11 @@ describe('path helpers under a base', () => {
 	it('a link to the base root keeps following locale switches', () => {
 		const first = localizeLink('/app', null, 'fr', config)!;
 		expect(first).toEqual({ value: '/app/fr', original: '/app' });
-		expect(localizeLink(first.value, first.original, 'es', config)).toEqual({
+		expect(localizeLink(first.value, first.original, 'es', config, first.value)).toEqual({
 			value: '/app/es',
 			original: '/app'
 		});
-		expect(localizeLink('/app/fr?q', '/app?q', 'en', config)).toEqual({ value: '/app?q', original: null });
+		expect(localizeLink('/app/fr?q', '/app?q', 'en', config, '/app/fr?q')).toEqual({ value: '/app?q', original: null });
 	});
 
 	it('localize links inside the base only', () => {
@@ -88,11 +88,11 @@ describe('path helpers under a base', () => {
 			value: '/app/es/about',
 			original: null
 		});
-		expect(localizeLink('/app/fr/about', '/app/about', 'es', config)).toEqual({
+		expect(localizeLink('/app/fr/about', '/app/about', 'es', config, '/app/fr/about')).toEqual({
 			value: '/app/es/about',
 			original: '/app/about'
 		});
-		expect(localizeLink('/app/fr/about', '/app/about', 'en', config)).toEqual({
+		expect(localizeLink('/app/fr/about', '/app/about', 'en', config, '/app/fr/about')).toEqual({
 			value: '/app/about',
 			original: null
 		});
@@ -250,13 +250,13 @@ describe('the rest of path mode under a base', () => {
 		vi.stubGlobal('window', { location });
 		try {
 			await setLocale('fr');
-			expect(goto).toHaveBeenLastCalledWith('/app/fr?q=1', { refreshAll: true });
+			expect(goto).toHaveBeenLastCalledWith('/app/fr?q=1', { refreshAll: true, reset: false });
 			location.pathname = '/app/fr/cart';
 			await setLocale('en');
-			expect(goto).toHaveBeenLastCalledWith('/app/cart?q=1', { refreshAll: true });
+			expect(goto).toHaveBeenLastCalledWith('/app/cart?q=1', { refreshAll: true, reset: false });
 			location.pathname = '/app/fr';
 			await setLocale('en');
-			expect(goto).toHaveBeenLastCalledWith('/app/?q=1', { refreshAll: true });
+			expect(goto).toHaveBeenLastCalledWith('/app/?q=1', { refreshAll: true, reset: false });
 		} finally {
 			vi.unstubAllGlobals();
 		}

@@ -88,6 +88,7 @@ export function normalizeConfig<L extends LocalesMap>(
 	}
 
 	const mode = config.mode ?? 'path';
+	const seo = typeof config.seo === 'object' ? config.seo : {};
 	const defaultLocalePath = config.defaultLocalePath ?? 'redirect';
 
 	return {
@@ -100,12 +101,34 @@ export function normalizeConfig<L extends LocalesMap>(
 		strict: !!config.strict,
 		cookieName: config.cookieName ?? 'locale',
 		domainFallback: config.domainFallback ?? 'default',
-		seo: config.seo ?? true,
+		seo: config.seo !== false,
+		seoOrigin: seo.origin === undefined ? undefined : checkOrigin(seo.origin),
+		seoKeepParams: seo.keepParams ?? [],
+		timeZone: config.timeZone === undefined ? undefined : checkTimeZone(config.timeZone),
 		syncTabs: config.syncTabs ?? true,
 		syncChannel: config.syncChannel ?? 'svelte-i18n',
 		warnings: config.warnings ?? true,
 		base: APP_BASE
 	};
+}
+
+function checkOrigin(origin: string): string {
+	const url = URL.canParse(origin) ? new URL(origin) : undefined;
+	if (!url || !/^https?:$/.test(url.protocol) || url.href !== url.origin + '/') {
+		throw new Error(
+			`[svelte-i18n] seo.origin must be an origin like "https://example.com", not "${origin}".`
+		);
+	}
+	return url.origin;
+}
+
+function checkTimeZone(timeZone: string): string {
+	try {
+		new Intl.DateTimeFormat('en', { timeZone });
+	} catch {
+		throw new Error(`[svelte-i18n] timeZone "${timeZone}" is not an IANA time zone.`);
+	}
+	return timeZone;
 }
 
 /** Whether `code` is a configured locale. Own properties only: request input such as

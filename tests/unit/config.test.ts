@@ -160,6 +160,24 @@ describe('fallbackChain', () => {
 	});
 });
 
+describe('normalizeConfig — options checked at setup', () => {
+	const locales = { en: {} };
+	it('seo takes a boolean or options', () => {
+		expect(normalizeConfig({ locales, seo: { origin: 'https://x.test/', keepParams: ['page'] } })).toMatchObject({
+			seo: true,
+			seoOrigin: 'https://x.test',
+			seoKeepParams: ['page']
+		});
+		for (const origin of ['x.test', 'https://x.test/app', 'ftp://x.test', '']) {
+			expect(() => normalizeConfig({ locales, seo: { origin } }), origin).toThrow(/seo\.origin/);
+		}
+	});
+	it('timeZone must be one Intl knows', () => {
+		expect(normalizeConfig({ locales, timeZone: 'Europe/Paris' }).timeZone).toBe('Europe/Paris');
+		expect(() => normalizeConfig({ locales, timeZone: 'Paris' })).toThrow(/timeZone "Paris"/);
+	});
+});
+
 describe('normalizeConfig — locale code validity', () => {
 	it('warns about codes that are not BCP 47 tags, naming the tag used for formatting', async () => {
 		const { vi } = await import('vitest');

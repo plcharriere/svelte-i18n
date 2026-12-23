@@ -169,6 +169,25 @@ describe('setLocale() — overlapping path-mode switches', () => {
 	});
 });
 
+describe('setLocale() — scroll position and focus', () => {
+	it('are kept: goto() would reset both by default', async () => {
+		const nav = await import('$app/navigation');
+		for (const [mode, href] of [
+			['path', 'http://x/fr/about'],
+			['cookie', 'http://x/about?lang=fr']
+		] as const) {
+			setCurrentConfig(normalizeConfig({ mode, defaultLocale: 'en', locales: { en: {}, fr: {}, es: {} } }));
+			const { pathname, search, hash } = new URL(href);
+			vi.stubGlobal('window', { location: { href, pathname, search, hash } });
+			vi.stubGlobal('document', {});
+			vi.mocked(nav.goto).mockClear();
+			await setLocale('es');
+			expect(vi.mocked(nav.goto).mock.calls[0][1]).toMatchObject({ refreshAll: true, reset: false });
+			vi.unstubAllGlobals();
+		}
+	});
+});
+
 describe('setLocale() — domain mode', () => {
 	function setup(host: string) {
 		setCurrentConfig(
@@ -200,6 +219,15 @@ describe('setLocale() — domain mode', () => {
 		expect(isLoadingLocale('fr')).toBe(true);
 		listeners.pageshow({ persisted: true });
 		expect(isLoadingLocale()).toBe(false);
+		vi.unstubAllGlobals();
+	});
+
+	it("goes to the domain's own port, not the current one", async () => {
+		const { setLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
+		const { location } = setup('localhost:5173');
+		await setLocale('fr');
+		expect(location.href).toBe('https://example.fr/about?x=1');
+		setLoadingLocale(undefined);
 		vi.unstubAllGlobals();
 	});
 

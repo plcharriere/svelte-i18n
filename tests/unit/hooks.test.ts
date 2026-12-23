@@ -1,12 +1,14 @@
 import type { Cookies, RequestEvent } from '@sveltejs/kit';
 import type { ResolveOptions } from '@sveltejs/kit/hooks';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import {
 	clearDictionaryCache,
+	getCachedDictionary,
 	primeDictionary
 } from '../../src/lib/dictionary.ts';
 import { createI18nHandle, getI18nPageData } from '../../src/lib/hooks.ts';
+import { localizeHref } from '../../src/lib/locale.ts';
 
 function makeCookies(initial: Record<string, string> = {}): Cookies {
 	const store = new Map(Object.entries(initial));
@@ -342,6 +344,55 @@ describe('createI18nHandle — path mode', () => {
 		);
 	});
 
+	it('stays linear on tags that never close, even in well-formed markup (was ~2 s)', async () => {
+		setPathConfig();
+		const time = async (html: string) => {
+			const start = performance.now();
+			const { transformedHtml } = await callHandle(makeEvent('http://x/fr/about'), html);
+			expect(performance.now() - start).toBeLessThan(500);
+			return transformedHtml!;
+		};
+		// `<` is legal in an attribute value; Svelte escapes it, a `{@html}` source may not.
+		const attr = `<p title="${'<a '.repeat(20000)}">x</p><a href="/x">x</a>`;
+		expect(await time(attr)).toBe(attr.replace('href="/x"', 'href="/fr/x" data-i18n-href="/x"'));
+		const open = '<a href="/x">x</a>' + '<a '.repeat(20000);
+		expect(await time(open)).toBe(open.replace('href="/x"', 'href="/fr/x" data-i18n-href="/x"'));
+		const quote = '<a href="/x">x</a>' + `<a x="`.repeat(20001) + `<a y=' `.repeat(3);
+		expect(await time(quote)).toBe(quote.replace('href="/x"', 'href="/fr/x" data-i18n-href="/x"'));
+	});
+
+	it('is not misled by markup inside the attributes of other tags', async () => {
+		setPathConfig();
+		const run = async (html: string) => (await callHandle(makeEvent('http://x/fr/about'), html)).transformedHtml;
+		const link = '<a href="/real">R</a>';
+		const localized = '<a href="/fr/real" data-i18n-href="/real">R</a>';
+		for (const before of [
+			'<meta name="d" content="about <title> tags">',
+			`<div title="<a x='1">hi</div>`,
+			'<div title="<!--">x</div><p data-x="<script>">',
+			`<p data-tpl="<b>x</b><a href='/in'>y</a>">`,
+			`<script data-x="</script>">var s='<a href="/in">x</a>';</script>`,
+			'<a href href="/second">x</a>'
+		]) {
+			expect(await run(before + link)).toBe(before + localized);
+		}
+		expect(await run('<a href=/search?q="hi">x</a>')).toBe(
+			'<a href="/fr/search?q=&quot;hi&quot;" data-i18n-href="/search?q=&quot;hi&quot;">x</a>'
+		);
+	});
+
+	it('localizes unquoted values, and reads <title> as text', async () => {
+		setPathConfig();
+		const { transformedHtml } = await callHandle(
+			makeEvent('http://x/fr/about'),
+			`<title><a href="/t"></title><a href=/about class=x>a</a><form action=/go></form><a title=don't href="/b">b</a>`
+		);
+		expect(transformedHtml).toBe(
+			`<title><a href="/t"></title><a href="/fr/about" data-i18n-href="/about" class=x>a</a>` +
+				`<form action="/fr/go" data-i18n-action="/go"></form><a title=don't href="/fr/b" data-i18n-href="/b">b</a>`
+		);
+	});
+
 	it('stays linear on unterminated scripts, styles, textareas and comments (was ~2 s)', async () => {
 		setPathConfig();
 		const links = '<p>text</p><a href="/x">x</a>'.repeat(3000);
@@ -455,12 +506,42 @@ describe('createI18nHandle — cookie mode', () => {
 		expect((event.locals as { i18n: { locale: string } }).i18n.locale).toBe('en');
 	});
 
+	it('tells shared caches that the page depends on the cookie, and only pages', async () => {
+		setCookieConfig();
+		const { response } = await callHandle(makeEvent('http://x/about'));
+		expect(response.headers.get('vary')).toBe('Cookie');
+		const json = Response.json({ a: 1 });
+		const out = await createI18nHandle()({ event: makeEvent('http://x/api'), resolve: (async () => json) as never });
+		expect(out).toBe(json);
+		const own = new Response('<p>', { headers: { 'content-type': 'text/html', vary: 'Accept, cookie' } });
+		const same = await createI18nHandle()({ event: makeEvent('http://x/q'), resolve: (async () => own) as never });
+		expect(same.headers.get('vary')).toBe('Accept, cookie');
+		// Also over a response whose headers can't be changed, such as a proxied one.
+		const proxied = new Response('<p>', { headers: { 'content-type': 'text/html', vary: 'Origin', 'x-a': '1' } });
+		Object.defineProperty(proxied.headers, 'append', { value: () => { throw new TypeError('immutable'); } });
+		const page = await createI18nHandle()({ event: makeEvent('http://x/p'), resolve: (async () => proxied) as never });
+		expect([page.headers.get('vary'), page.headers.get('x-a'), await page.text()]).toEqual(['Origin, Cookie', '1', '<p>']);
+	});
+
 	it('does NOT apply the path-mode redirect in cookie mode', async () => {
 		setCookieConfig();
 		const event = makeEvent('http://x/en/about');
 		const { response, resolveCalled } = await callHandle(event);
 		expect(resolveCalled).toBe(true);
 		expect(response.status).toBe(200);
+	});
+});
+
+describe('createI18nHandle — %locale%', () => {
+	it('gives <html lang> a valid language tag for a code that is not one (zh_TW)', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		setCurrentConfig(normalizeConfig({ defaultLocale: 'en', locales: { en: {}, zh_TW: { parent: 'en' } } }));
+		primeStandardDicts();
+		const event = makeEvent('http://x/zh_TW/about');
+		const { transformedHtml } = await callHandle(event, '<html lang="%locale%"><a href="/x">x</a></html>');
+		expect(transformedHtml).toBe('<html lang="zh-TW"><a href="/zh_TW/x" data-i18n-href="/x">x</a></html>');
+		expect((event.locals as { i18n: { locale: string } }).i18n.locale).toBe('zh_TW');
+		warn.mockRestore();
 	});
 });
 
@@ -577,6 +658,28 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		const again = await visit(0);
 		expect(again).not.toBe(first); // dropped since, and built again on demand
 		expect(again).toEqual(first);
+	});
+
+	it('ships only what the error page uses for a URL no route matches', async () => {
+		setCurrentConfig(normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {} } }));
+		primeDictionary('en', { nav: 'Home', gone: 'Not found', admin: 'Secret' });
+		primeDictionary('fr', { nav: 'Accueil', admin: 'Secret (fr)' });
+		const visit = async (keyManifest: { routes: Record<string, string[]>; notFound?: string[] }) => {
+			const event = makeEvent('http://x/fr/nope');
+			(event as unknown as { route: { id: null } }).route = { id: null };
+			await createI18nHandle({ keyManifest })({ event, resolve: (async () => new Response('')) as never });
+			return (event.locals as { i18n: { dictionaries: unknown } }).i18n.dictionaries;
+		};
+		expect(await visit({ routes: { '/': ['nav'] }, notFound: ['gone', 'nav'] })).toEqual({
+			fr: { nav: 'Accueil' },
+			en: { gone: 'Not found' }
+		});
+		// Without that list (no plugin), every key once, without a second copy of whole dictionaries.
+		expect((await visit({ routes: {} }) as { fr: unknown }).fr).toBe(getCachedDictionary('fr'));
+		expect(await visit({ routes: {} })).toEqual({
+			fr: { nav: 'Accueil', admin: 'Secret (fr)' },
+			en: { gone: 'Not found' }
+		});
 	});
 
 	it('ships the full dictionary when route is not in the manifest', async () => {
@@ -808,6 +911,47 @@ describe('createI18nHandle — redirects keep the active locale (path mode)', ()
 		expect(result.headers.has('content-length')).toBe(false);
 		const action = await run('http://x/fr/account', result, { action: true });
 		expect(await action.json()).toEqual({ type: 'redirect', status: 303, location: '/fr/done' });
+	});
+
+	it('localizes a redirect to resolve(), which SvelteKit makes relative to the page', async () => {
+		setup();
+		// resolve('/login') on /fr/account, on /fr/a/b, and resolve('/')
+		const page = (from: string, location: string) =>
+			run(from, new Response(null, { status: 303, headers: { location } })).then((r) =>
+				r.headers.get('location')
+			);
+		expect(await page('http://x/fr/account', '../login?next=1')).toBe('/fr/login?next=1');
+		expect(await page('http://x/fr/a/b', '../../login')).toBe('/fr/login');
+		expect(await page('http://x/fr/account', '../')).toBe('/fr');
+		// Relative targets that stay in the locale, or name one, are already right.
+		expect(await page('http://x/fr/a/b', './c')).toBe('./c');
+		expect(await page('http://x/fr/a', '../en/x')).toBe('../en/x');
+		expect(await page('http://x/fr/a', '?step=2')).toBe('?step=2');
+		const data = await run('http://x/fr/account', json({ type: 'redirect', location: '../login' }), { data: true });
+		expect((await data.json()).location).toBe('/fr/login');
+		const action = await run(
+			'http://x/fr/account',
+			Response.json({ type: 'redirect', status: 303, location: '../login' }),
+			{ action: true }
+		);
+		expect((await action.json()).location).toBe('/fr/login');
+	});
+
+	it('gives localizeHref() the page that resolve() made its href relative to', async () => {
+		setup();
+		const render = async (url: string, fn: () => string) => {
+			let out = '';
+			await createI18nHandle()({
+				event: makeEvent(url),
+				resolve: (async () => ((out = fn()), new Response(''))) as never
+			});
+			return out;
+		};
+		// resolve('/about') is '../about' on /fr/cart, './about' on /cart
+		expect(await render('http://x/fr/cart', () => localizeHref('../about', 'en'))).toBe('/en/about');
+		expect(await render('http://x/fr/cart', () => localizeHref('../about?x#y'))).toBe('/fr/about?x#y');
+		expect(await render('http://x/cart', () => localizeHref('./about', 'fr'))).toBe('/fr/about');
+		expect(localizeHref('../about', 'fr')).toBe('../about'); // no page to resolve it from
 	});
 
 	it('passes other action results through, and unsized JSON that is not an action result', async () => {

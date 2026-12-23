@@ -7,8 +7,7 @@ import {
 	localizeLink,
 	localizePath,
 	LOCALIZED_ACTION_ATTR,
-	LOCALIZED_HREF_ATTR,
-	splitHref
+	LOCALIZED_HREF_ATTR
 } from './path-locale.ts';
 import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
@@ -19,6 +18,18 @@ import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 // localized URL, and a click keeps its `data-sveltekit-*` options.
 
 type LinkElement = Pick<Element, 'getAttribute' | 'setAttribute' | 'removeAttribute'>;
+
+// The localized value each element was given, to tell it from a link the app sets on it later.
+const written = new WeakMap<LinkElement, string>();
+
+/** The localized value `el` carries for its marker `original`: ours, or, for an element the server
+ *  rendered, the one for the page's locale (the first pass runs before any switch). */
+const writtenValue = (
+	el: LinkElement,
+	original: string,
+	current: LocaleCode,
+	config: ResolvedI18nConfig
+) => written.get(el) ?? localizeHref(original, current, config);
 
 /** Localize every link and form in `root`. */
 export function rewriteLinks(
@@ -84,7 +95,7 @@ export function rewriteAnchor(
 	config: ResolvedI18nConfig
 ): void {
 	if (a.getAttribute('download') !== null || isExternalRel(a.getAttribute('rel'))) {
-		restoreLink(a, 'href', config);
+		restoreLink(a, 'href', current, config);
 		return;
 	}
 	rewriteLink(a, 'href', current, config);
@@ -94,18 +105,14 @@ export function rewriteAnchor(
 function restoreLink(
 	el: LinkElement,
 	attr: 'href' | 'action',
+	current: LocaleCode,
 	config: ResolvedI18nConfig
 ): void {
 	const marker = attr === 'href' ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
 	const original = el.getAttribute(marker);
 	if (original === null) return;
-	const value = el.getAttribute(attr);
-	if (value !== null) {
-		const [path] = splitHref(value);
-		const existing = extractPathLocale(path, config).code;
-		if (localizeHref(original, existing ?? config.defaultLocale, config) === value) {
-			el.setAttribute(attr, original);
-		}
+	if (el.getAttribute(attr) === writtenValue(el, original, current, config)) {
+		el.setAttribute(attr, original);
 	}
 	el.removeAttribute(marker);
 }
@@ -124,7 +131,8 @@ function rewriteLink(
 		if (original !== null) el.removeAttribute(marker);
 		return;
 	}
-	const next = localizeLink(value, original, current, config);
+	const ours = original === null ? undefined : writtenValue(el, original, current, config);
+	const next = localizeLink(value, original, current, config, ours);
 	if (!next) {
 		if (original !== null) el.removeAttribute(marker);
 		return;
@@ -132,8 +140,9 @@ function rewriteLink(
 	if (next.value !== value) el.setAttribute(attr, next.value);
 	if (next.original === null) {
 		if (original !== null) el.removeAttribute(marker);
-	} else if (next.original !== original) {
-		el.setAttribute(marker, next.original);
+	} else {
+		written.set(el, next.value);
+		if (next.original !== original) el.setAttribute(marker, next.original);
 	}
 }
 
@@ -149,7 +158,7 @@ function rewriteLink(
  * @internal exported for tests
  */
 export function localizedNavigationTarget(
-	nav: Pick<BeforeNavigate, 'type' | 'to'> & { shallow?: boolean },
+	nav: { type: BeforeNavigate['type']; to: { url: URL } | null; shallow?: boolean },
 	active: LocaleCode,
 	config: ResolvedI18nConfig
 ): string | undefined {

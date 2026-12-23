@@ -61,9 +61,15 @@ export type I18nConfig<L extends LocalesMap = LocalesMap> = {
 	/**
 	 * Emit `<link rel="canonical">` + hreflang alternates from `<I18n />`.
 	 * Defaults to `true`. Pass `false` to suppress the library's SEO output
-	 * (e.g. when another tool manages canonical / hreflang tags).
+	 * (e.g. when another tool manages canonical / hreflang tags), or options.
 	 */
-	seo?: boolean;
+	seo?: boolean | SeoOptions;
+	/**
+	 * IANA time zone (`'Europe/Paris'`) for the dates and times in messages. By default each
+	 * machine uses its own: a page rendered on a server in UTC can show another day than the
+	 * visitor's browser, which then changes the text on hydration.
+	 */
+	timeZone?: string;
 	/**
 	 * Cross-tab locale sync via `BroadcastChannel`. Cookie mode only —
 	 * ignored in path/domain modes. Defaults to `true`.
@@ -96,11 +102,28 @@ export type ResolvedI18nConfig = {
 	cookieName: string;
 	domainFallback: 'default' | '404';
 	seo: boolean;
+	seoOrigin?: string;
+	seoKeepParams: string[];
+	timeZone?: string;
 	syncTabs: boolean;
 	syncChannel: string;
 	warnings: boolean;
 	/** SvelteKit's `paths.base` (`''` or `/app`): path-mode URLs put the locale after it. */
 	base: string;
+};
+
+export type SeoOptions = {
+	/**
+	 * The site's public origin (`'https://example.com'`), for canonical and hreflang URLs. By default
+	 * they take the request's, which is wrong behind a proxy that doesn't pass the public host, and on
+	 * preview deployments. To prerender, set SvelteKit's `paths.origin` instead: its crawler finds the
+	 * translated pages through hreflang links to that origin only.
+	 * In domain mode only its protocol is used: hosts come from `domains`.
+	 */
+	origin?: string;
+	/** Query parameters that make a different page (`['page']`) and stay in the URLs. The others are
+	 *  dropped, as `?utm_source=…` should be. Defaults to none. */
+	keepParams?: string[];
 };
 
 export type SeoLinks = {
@@ -186,12 +209,25 @@ export type TypedKey<S> = [S] extends [undefined]
 // The params of each typed message in `V` (a union when the key is): plain strings contribute none.
 type ParamsOf<V> = V extends TypedMessageBrand<infer P> ? P : never;
 
+type IsUnion<T, U = T> = T extends unknown ? ([U] extends [T] ? false : true) : never;
+
+/**
+ * Whether `K` is every key of the schema at once: a `key: TypedKey<S>` variable, and also what
+ * TypeScript falls back to while the key in `t('…')` is unfinished or misspelt. No params can suit
+ * every message, and working them out compares all typed messages with each other: seconds per
+ * keystroke in the editor with a few hundred of them.
+ */
+type IsEveryKey<S, K> = [TypedKey<S>] extends [K] ? IsUnion<K> : false;
+
 /**
  * The params argument for key `K`. A union of keys (`t(ok ? 'a' : 'b')`) needs params that suit
- * every message it may name: required if any of them is typed, with all of their params.
+ * every message it may name: required if any of them is typed, with all of their params. For any
+ * key at all (`t(key)`), they are optional and unchecked.
  */
 export type TypedArgs<S, K extends string> = [S] extends [undefined]
 	? [params?: Record<string, unknown>]
-	: [ParamsOf<ValueAt<S, K>>] extends [never]
+	: IsEveryKey<S, K> extends true
 		? [params?: Record<string, unknown>]
-		: [params: UnionToIntersection<ParamsOf<ValueAt<S, K>>>];
+		: [ParamsOf<ValueAt<S, K>>] extends [never]
+			? [params?: Record<string, unknown>]
+			: [params: UnionToIntersection<ParamsOf<ValueAt<S, K>>>];

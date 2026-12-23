@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import { getSeoLinks } from '../../src/lib/seo.ts';
+import type { SeoOptions } from '../../src/lib/types.ts';
+import { clearReportedWarnings } from '../../src/lib/warnings.ts';
 
 describe('getSeoLinks', () => {
 	it('path mode generates locale-prefixed URLs', () => {
@@ -216,6 +218,77 @@ describe('getSeoLinks — fragments', () => {
 			const urls = [seo.canonical, seo.xDefault, ...seo.alternates.map((a) => a.href)];
 			expect(urls.filter((u) => u?.includes('#') || u?.includes('q=1'))).toEqual([]);
 		}
+	});
+});
+
+describe('getSeoLinks — origin and kept parameters', () => {
+	const locales = { en: { domains: ['example.com'] }, fr: { domains: ['example.fr'] } };
+	const links = (mode: 'path' | 'cookie' | 'domain', url: string, seo: boolean | SeoOptions) => {
+		setCurrentConfig(normalizeConfig({ mode, defaultLocale: 'en', locales, seo }));
+		const { canonical, alternates, xDefault } = getSeoLinks({ url, locale: 'fr' })!;
+		return [canonical, ...alternates.map((a) => a.href), xDefault];
+	};
+	const origin = 'https://example.com';
+
+	it("replaces the request's origin; only its protocol in domain mode", () => {
+		expect(links('path', 'http://10.0.3.7:3000/fr/a', { origin })).toEqual([
+			'https://example.com/fr/a', 'https://example.com/a', 'https://example.com/fr/a', 'https://example.com/a'
+		]);
+		expect(links('cookie', 'http://localhost:3000/a?lang=fr', { origin })).toEqual([
+			'https://example.com/a?lang=fr', 'https://example.com/a', 'https://example.com/a?lang=fr', 'https://example.com/a'
+		]);
+		expect(links('domain', 'http://example.fr/a', { origin })).toEqual([
+			'https://example.fr/a', 'https://example.com/a', 'https://example.fr/a', 'https://example.com/a'
+		]);
+	});
+
+	it('keeps the parameters that make another page', () => {
+		const seo = { keepParams: ['page', 'lang'] };
+		expect(links('path', 'http://x/fr/blog?utm=1&page=3', seo)[0]).toBe('http://x/fr/blog?page=3');
+		expect(links('cookie', 'http://x/blog?page=3&lang=fr', seo)).toEqual([
+			'http://x/blog?page=3&lang=fr', 'http://x/blog?page=3', 'http://x/blog?page=3&lang=fr', 'http://x/blog?page=3'
+		]);
+	});
+
+	it("warns once, even in strict mode without throwing, about SvelteKit's prerender origin", () => {
+		clearReportedWarnings();
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		setCurrentConfig(normalizeConfig({ strict: true, locales: { en: {} } }));
+		for (const p of ['a', 'b']) getSeoLinks({ url: `http://sveltekit-prerender/${p}`, locale: 'en' });
+		expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringContaining('seo-origin')]);
+		warn.mockClear();
+		clearReportedWarnings();
+		expect(links('path', 'http://sveltekit-prerender/fr/a', { origin })[0]).toBe('https://example.com/fr/a');
+		// Right URLs, but SvelteKit's crawler takes them for another site's and skips the pages.
+		expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringContaining('can miss the translated pages')]);
+		warn.mockRestore();
+	});
+});
+
+describe('getSeoLinks — hreflang', () => {
+	it('is a valid language tag even when the locale code is not (zh_TW)', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		setCurrentConfig(normalizeConfig({ defaultLocale: 'en', locales: { en: {}, zh_TW: {} } }));
+		const seo = getSeoLinks({ url: 'https://x.test/about', locale: 'en' })!;
+		expect(seo.alternates[1]).toEqual({ hreflang: 'zh-TW', href: 'https://x.test/zh_TW/about' });
+		warn.mockRestore();
+	});
+});
+
+describe('getSeoLinks — ports in domain mode', () => {
+	it("uses each domain's own port, not the request's", () => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'domain',
+				defaultLocale: 'en',
+				locales: { en: { domains: ['example.com:8080'] }, fr: { domains: ['example.fr'] } }
+			})
+		);
+		const seo = getSeoLinks({ url: 'http://example.com:8080/about', locale: 'en' })!;
+		expect(seo.alternates.map((a) => a.href)).toEqual([
+			'http://example.com:8080/about',
+			'http://example.fr/about'
+		]);
 	});
 });
 

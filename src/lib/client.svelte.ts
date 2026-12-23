@@ -5,9 +5,10 @@ import { listenForDevReloads } from './client-dev.ts';
 import { localizedNavigationTarget, observeLinks, rewriteLinks } from './client-links.ts';
 import { listenForTabSwitches } from './client-sync.ts';
 import { peekCurrentConfig } from './config.ts';
-import { primeDictionary } from './dictionary.ts';
 import { isInterceptionSuspended } from './intercept.ts';
-import type { Dictionary, I18nPageData } from './types.ts';
+import { languageTag } from './intl-locale.ts';
+import type { I18nPageData } from './types.ts';
+import { notice } from './warnings.ts';
 
 // The rendered page's i18n data. In the browser it is the one source of the active locale and of
 // the dictionaries t() reads: a page renders against its own data in the same update that brings
@@ -22,28 +23,16 @@ if (typeof window !== 'undefined') {
 	listenForDevReloads();
 }
 
-function primeChain(data: I18nPageData): void {
-	if (!data.dictionaries) return;
-	for (const [c, dict] of Object.entries(data.dictionaries)) {
-		primeDictionary(c, dict as Dictionary);
-	}
-}
-
-/** Called by <I18n />: keep the document, its links and the dictionary cache in step with the page. */
+/** Called by <I18n />: keep the document and its links in step with the page. */
 export function setupI18n(read: () => I18nPageData): void {
 	if (typeof window === 'undefined') return;
-
-	primeChain(read());
 
 	const data = $derived(read());
 	const locale = $derived(data.locale);
 	const rtl = $derived(data.rtl ?? false);
 
-	// Keep the cache (getCachedDictionary, loadDictionary) in step with the page.
-	$effect.pre(() => primeChain(data));
-
 	$effect(() => {
-		document.documentElement.lang = locale;
+		document.documentElement.lang = languageTag(locale);
 		document.documentElement.dir = rtl ? 'rtl' : 'ltr';
 	});
 
@@ -53,9 +42,14 @@ export function setupI18n(read: () => I18nPageData): void {
 		const config = peekCurrentConfig();
 		if (config?.mode === 'path') rewriteLinks(document, locale, config);
 	});
+	// On the default locale's pages links stay as written, so nothing needs watching until a visit to
+	// another locale. From then on, a link can come back localized for it: a menu taken out of the
+	// document during a switch, for one.
+	let localized = false;
+	const watching = $derived((localized ||= locale !== peekCurrentConfig()?.defaultLocale));
 	$effect(() => {
 		const config = peekCurrentConfig();
-		if (config?.mode === 'path') return observeLinks(document.body, () => locale, config);
+		if (config?.mode === 'path' && watching) return observeLinks(document.body, () => locale, config);
 	});
 
 	beforeNavigate((nav) => {
@@ -64,6 +58,13 @@ export function setupI18n(read: () => I18nPageData): void {
 		if (!config) return;
 		const target = localizedNavigationTarget(nav, locale, config);
 		if (!target) return;
+		if (import.meta.env?.DEV) {
+			notice(
+				'unlocalized-goto',
+				`goto('${nav.to!.url.pathname}') was issued again as '${target}': its options are lost and ` +
+					`its promise has already settled. Use the \`goto\` that createI18n() returns.`
+			);
+		}
 		nav.cancel();
 		goto(target);
 	});

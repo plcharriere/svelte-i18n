@@ -1,4 +1,5 @@
 import IntlMessageFormat, { type Formatters } from 'intl-messageformat';
+import { peekCurrentConfig } from './config.ts';
 import { intlLocale } from './intl-locale.ts';
 import { warnOnce } from './warnings.ts';
 
@@ -45,14 +46,16 @@ function shared<A extends unknown[], T extends Intl.NumberFormat | Intl.DateTime
 		return formatter;
 	};
 }
+const dateTimeFormat = shared('d', (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) =>
+	new Intl.DateTimeFormat(...args)
+);
 const formatters: Formatters = {
 	// intl-messageformat types these options itself, slightly wider than TypeScript's `Intl` ones.
 	getNumberFormat: shared('n', (...args: Parameters<Formatters['getNumberFormat']>) =>
 		new Intl.NumberFormat(...(args as ConstructorParameters<typeof Intl.NumberFormat>))
 	),
-	getDateTimeFormat: shared('d', (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) =>
-		new Intl.DateTimeFormat(...args)
-	),
+	getDateTimeFormat: (locales, options) =>
+		dateTimeFormat(locales, { timeZone: peekCurrentConfig()?.timeZone, ...options }),
 	getPluralRules: shared('p', (...args: ConstructorParameters<typeof Intl.PluralRules>) =>
 		new Intl.PluralRules(...args)
 	)
@@ -66,10 +69,12 @@ function getFormatter(locale: string, message: string): IntlMessageFormat {
 	}
 	let formatter = perLocale.get(message);
 	if (!formatter) {
-		formatter = new IntlMessageFormat(message, intlLocale(locale), undefined, {
-			ignoreTag: true,
-			formatters
-		});
+		const options = { ignoreTag: true, formatters };
+		const parsed = new IntlMessageFormat(message, intlLocale(locale), undefined, options);
+		// The parser leaves the AST's objects in a form V8 stores as hash tables. A plain copy takes a
+		// third of the memory for as long as the message is cached, and formats faster.
+		const ast = JSON.parse(JSON.stringify(parsed.getAst())) as ReturnType<typeof parsed.getAst>;
+		formatter = new IntlMessageFormat(ast, intlLocale(locale), undefined, options);
 		perLocale.set(message, formatter);
 	}
 	return formatter;
@@ -147,10 +152,14 @@ function collectActiveArgs(
 	}
 }
 
+/** Whether a call lacks an argument. A `null` date counts: Intl would show it as 1970. */
+function isMissing(name: string, kind: ArgKind, params: Record<string, unknown> | undefined): boolean {
+	const value = params?.[name];
+	return value === undefined || (value === null && kind === 'date');
+}
+
 function lacksAny(info: ArgInfo, params: Record<string, unknown> | undefined): boolean {
-	for (const name of info.keys()) {
-		if (!params || params[name] === undefined) return true;
-	}
+	for (const [name, kind] of info) if (isMissing(name, kind, params)) return true;
 	return false;
 }
 
@@ -186,7 +195,7 @@ export function formatMessage(
 			let missing: Record<string, unknown> | null = null;
 			let missingDate = false;
 			for (const [name, kind] of info) {
-				if (params && params[name] !== undefined) continue;
+				if (!isMissing(name, kind, params)) continue;
 				warnOnce(
 					'missing-param',
 					`${locale}::${context.key}::${name}`,

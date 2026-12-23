@@ -4,6 +4,7 @@ import { getCurrentConfig, hasLocale } from './config.ts';
 import { suspendInterception } from './intercept.ts';
 import { setLoadingLocale } from './loading.svelte.ts';
 import {
+	dotResolver,
 	extractPathLocale,
 	hasTrailingSlash,
 	isUnderBase,
@@ -12,7 +13,7 @@ import {
 	splitHref
 } from './path-locale.ts';
 import { domainForLocale, localeForHost } from './resolver.ts';
-import { getActiveLocale } from './active-locale.ts';
+import { getActiveLocale, getRequestPath } from './active-locale.ts';
 import { warn } from './warnings.ts';
 import type { LocaleCode, LocaleInfo, ResolvedLocaleDefinition } from './types.ts';
 
@@ -45,10 +46,11 @@ export function getLocales(): LocaleInfo[] {
  * - cookie mode: `href` for the active locale, else `href` with `?lang=fr`, which switches to it.
  * - domain mode: `href` for the active locale, else `//fr.example.com/about` (or `href` when the
  *   locale has no domain of its own).
- * Use it where the library can't localize for you without loss: `goto(localizeHref('/x'), opts)`
- * keeps `opts`, `window.open()`, links in emails or copied to the clipboard.
+ * Use it where nothing else localizes for you: links to another locale, `window.open()`, `fetch()`,
+ * links in emails or copied to the clipboard.
  * Under `paths.base`, `href` includes the base, as for `goto` and `<a href>`:
  * `localizeHref(resolve('/x'))` is `/app/fr/x`; a path outside the base is returned as-is.
+ * On the server, `resolve('/x')` is relative to the page (`../x`): it's resolved from there first.
  */
 export function localizeHref(href: string, locale?: LocaleCode): string {
 	const config = getCurrentConfig();
@@ -59,6 +61,8 @@ export function localizeHref(href: string, locale?: LocaleCode): string {
 		warn('unknown-locale', `localizeHref called with unknown code "${code}".`);
 		return href;
 	}
+	const page = href.charCodeAt(0) === 46 ? getRequestPath() : undefined; // '.'
+	if (page !== undefined) href = dotResolver(page)(href) ?? href;
 	if (href.charCodeAt(0) !== 47 || href.charCodeAt(1) === 47) return href; // '/', not '//'
 	const [path, suffix] = splitHref(href);
 	if (config.base && !isUnderBase(path, config.base)) return href;
@@ -104,7 +108,8 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			// (goto() also settles when the navigation was superseded or redirected).
 			const release = suspendInterception();
 			try {
-				await goto(target, { refreshAll: true });
+				// `reset: false`: same page, other language, so keep the scroll position and focus.
+				await goto(target, { refreshAll: true, reset: false });
 			} finally {
 				release();
 			}
@@ -132,7 +137,8 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 				url.searchParams.delete('lang');
 				await goto(url.pathname + url.search + url.hash, {
 					replace: true,
-					refreshAll: true
+					refreshAll: true,
+					reset: false
 				});
 			} else {
 				await refreshAll();
@@ -168,6 +174,7 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			{ once: true }
 		);
 		const target = new URL(window.location.href);
+		target.port = ''; // setting a host without a port would keep the current one
 		target.host = domain;
 		window.location.href = target.toString();
 	}

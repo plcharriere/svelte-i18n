@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isRedirect, type RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
-import { setServerLocaleAccessor } from './active-locale.ts';
+import { setServerLocaleAccessor, setServerPathAccessor } from './active-locale.ts';
 import { fallbackChain, getCurrentConfig } from './config.ts';
 import { getCachedDictionary, loadChain } from './dictionary.ts';
 import { manifest as builtinManifest } from './manifest.ts';
+import { languageTag } from './intl-locale.ts';
 import { extractPathLocale } from './path-locale.ts';
-import { pruneDicts } from './prune.ts';
+import { ALL_KEYS, pruneDicts } from './prune.ts';
 import { resolveActiveLocale } from './resolver.ts';
 import { getSeoLinks } from './seo.ts';
 import { localizeLocation, localizeRedirect, rewriteLinks } from './ssr-rewrite.ts';
@@ -17,10 +18,11 @@ import type {
 	ResolvedI18nConfig
 } from './types.ts';
 
-// The active locale of the request being rendered, read by t() and friends on the server.
-// Per request, so concurrent requests can't see each other's locale.
-const requestLocale = new AsyncLocalStorage<LocaleCode>();
-setServerLocaleAccessor(() => requestLocale.getStore());
+// The active locale and the path of the request being handled, read by t(), localizeHref() and
+// friends on the server. Per request, so concurrent requests can't see each other's.
+const currentRequest = new AsyncLocalStorage<{ locale: LocaleCode; path: string }>();
+setServerLocaleAccessor(() => currentRequest.getStore()?.locale);
+setServerPathAccessor(() => currentRequest.getStore()?.path);
 
 export type I18nLocals = Required<Omit<I18nPageData, 'seo'>>;
 
@@ -51,7 +53,7 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 	const pruned = new Map<string, PrunedEntry>();
 
 	/** The dictionaries shipped to the browser: the locale's fallback chain, pruned to the keys the
-	 *  route uses when the manifest lists it. */
+	 *  route uses when the manifest lists it, each key once. */
 	const deliveredDictionaries = (
 		code: LocaleCode,
 		routeId: string | null | undefined,
@@ -63,11 +65,15 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 			const dict = getCachedDictionary(c);
 			if (dict) dictionaries[c] = dict;
 		}
-		const keys =
-			routeId && Object.hasOwn(manifest.routes, routeId) ? manifest.routes[routeId] : undefined;
-		if (!routeId || !keys) return dictionaries;
+		const listed = !routeId
+			? manifest.notFound
+			: Object.hasOwn(manifest.routes, routeId)
+				? manifest.routes[routeId]
+				: undefined;
+		const keys = listed && !listed.includes(ALL_KEYS) ? listed : [ALL_KEYS];
 
-		const cacheKey = `${routeId}\u0000${code}`;
+		// Routes that ship every key share one entry per locale.
+		const cacheKey = `${keys[0] === ALL_KEYS ? ALL_KEYS : routeId}\u0000${code}`;
 		const sources = chain.map((c) => dictionaries[c]);
 		const hit = pruned.get(cacheKey);
 		if (hit) pruned.delete(cacheKey);
@@ -117,11 +123,11 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 		const localized = config.mode === 'path' && code !== config.defaultLocale;
 		let response: Response;
 		try {
-			response = await requestLocale.run(code, () =>
+			response = await currentRequest.run({ locale: code, path: event.url.pathname }, () =>
 				resolve(event, {
 					transformPageChunk: ({ html, done }) => {
 						if (!done) return html;
-						const out = html.replace('%locale%', code).replace('%dir%', dir);
+						const out = html.replace('%locale%', languageTag(code)).replace('%dir%', dir);
 						return localized ? rewriteLinks(out, code, config, event.url.pathname) : out;
 					}
 				})
@@ -135,8 +141,20 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 			}
 			throw error;
 		}
-		return localized ? localizeRedirect(response, event, code, config) : response;
+		if (localized) return localizeRedirect(response, event, code, config);
+		return config.mode === 'cookie' ? varyOnCookie(response) : response;
 	};
+}
+
+/** Cookie mode: one URL has a page per locale, so a shared cache that keeps pages must be told the
+ *  cookie picks which. Data requests are never cached by SvelteKit. */
+function varyOnCookie(response: Response): Response {
+	if (!response.headers.get('content-type')?.startsWith('text/html')) return response;
+	if (/(?:^|[\s,])(?:cookie|\*)(?:[\s,]|$)/i.test(response.headers.get('vary') ?? '')) return response;
+	const headers = new Headers(response.headers);
+	headers.append('vary', 'Cookie');
+	const { status, statusText } = response;
+	return new Response(response.body, { status, statusText, headers });
 }
 
 /**

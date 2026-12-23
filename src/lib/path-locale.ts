@@ -90,6 +90,40 @@ export function localizeHref(
 	return localizePath(path, code, config) + suffix;
 }
 
+// Leading `./` / `../` segments, as SvelteKit's resolve() gives them on the server (`../../about`),
+// or `.` / `..` alone or before a query or fragment.
+const DOT_LEAD_RE = /^(?:\.\.?(?:\/|(?=[?#])|$))+/;
+
+/**
+ * Resolves `./x` / `../x` values from `pagePath` as the browser does (`../about` on `/fr/cart` is
+ * `/about`), or returns `undefined` for other values. On the server, SvelteKit's `resolve()` and
+ * `base` give such values (`paths.relative`, the default), counting the locale segment. Plain string
+ * work, with the directory of each leading `./` / `../` worked out once per page: `new URL()` per
+ * link costs twice as much.
+ */
+export function dotResolver(pagePath: string): (value: string) => string | undefined {
+	const pageDir = pagePath.slice(0, pagePath.lastIndexOf('/') + 1); // `/fr/cart` → `/fr/`
+	const dirs = new Map<string, string>();
+	return (value) => {
+		const lead = DOT_LEAD_RE.exec(value)?.[0];
+		if (!lead) return undefined;
+		const rest = value.slice(lead.length);
+		if (rest.includes('/.')) {
+			const url = new URL(value, `http://h${pagePath}`); // `./a/../b`: let URL do it
+			return url.pathname + url.search + url.hash;
+		}
+		let dir = dirs.get(lead);
+		if (dir === undefined) {
+			dir = pageDir;
+			for (let up = lead.split('..').length - 1; up > 0 && dir.length > 1; up--) {
+				dir = dir.slice(0, dir.lastIndexOf('/', dir.length - 2) + 1);
+			}
+			dirs.set(lead, dir);
+		}
+		return dir + rest;
+	};
+}
+
 /** Whether a `rel` attribute value contains the `external` token (`rel="noopener external"`), the
  *  SvelteKit signal for a link the router doesn't handle. Whole tokens only: not `no-external`. */
 export function isExternalRel(rel: string | null): boolean {
@@ -105,10 +139,12 @@ export const LOCALIZED_ACTION_ATTR = 'data-i18n-action';
 /**
  * The one rule for localizing an `<a href>` / `<form action>`, shared by the SSR rewrite and the
  * client. `original` is the element's `data-i18n-*` marker (`null` when it has none: always, during
- * SSR). Returns the value to set and the marker to keep (`null` = none), or `undefined` when the
- * value isn't a root-relative app path and the element is left alone.
- * - A value we localized before (it matches its marker, with any locale prefix) is re-localized
- *   from the marker, so it follows locale switches.
+ * SSR), and `written` the value the library gave the element with it. Returns the value to set and
+ * the marker to keep (`null` = none), or `undefined` when the value isn't a root-relative app path
+ * and the element is left alone.
+ * - A value we localized before (it is still `written`) is re-localized from the marker, so it
+ *   follows locale switches. Anything else was set since by the app: `/es/cart` on a link that was
+ *   `/cart` is a link to Spanish.
  * - Any other value that already names a locale is an explicit link (a language switcher) and is
  *   kept, marker dropped.
  * - The default locale gets the unprefixed original and no marker.
@@ -117,14 +153,15 @@ export function localizeLink(
 	value: string,
 	original: string | null,
 	code: LocaleCode,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig,
+	written?: string
 ): { value: string; original: string | null } | undefined {
 	if (value.charCodeAt(0) !== 47 || value.charCodeAt(1) === 47) return undefined; // '/', not '//'
 	const [path, suffix] = splitHref(value);
 	if (config.base && !isUnderBase(path, config.base)) return undefined; // not the app's
 	const existing = extractPathLocale(path, config).code;
-	// Ours: the original localized for some locale, or reset to the original by hydration.
-	if (original !== null && localizeHref(original, existing ?? config.defaultLocale, config) === value) {
+	// Ours: as we wrote it, or reset to the original by hydration.
+	if (original !== null && (value === written || value === original)) {
 		const target = localizeHref(original, code, config);
 		return { value: target, original: target === original ? null : original };
 	}

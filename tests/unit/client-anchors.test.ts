@@ -38,6 +38,8 @@ describe('rewriteAnchor', () => {
 
 	it('re-localizes its own links after a locale switch (SSR- or client-localized)', () => {
 		const a = anchor({ href: '/fr/cart?x=1', 'data-i18n-href': '/cart?x=1' });
+		rewriteAnchor(a, 'fr', config); // <I18n /> mounts on the page the server rendered
+		expect(a.attrs.get('href')).toBe('/fr/cart?x=1');
 		rewriteAnchor(a, 'es', config);
 		expect(a.attrs.get('href')).toBe('/es/cart?x=1');
 		rewriteAnchor(a, 'en', config);
@@ -101,6 +103,24 @@ describe('rewriteAnchor', () => {
 			rewriteAnchor(a, 'fr', config);
 			expect(a.attrs.get('href')).toBe(href);
 		}
+	});
+
+	it("keeps an explicit link to another locale set on an anchor it localized before", () => {
+		const a = anchor({ href: '/cart' });
+		rewriteAnchor(a, 'fr', config);
+		expect(a.attrs.get('href')).toBe('/fr/cart');
+		// The app turns it into a language-switcher link for the same page.
+		a.setAttribute('href', '/es/cart');
+		rewriteAnchor(a, 'fr', config);
+		expect(a.attrs.get('href')).toBe('/es/cart');
+		expect(a.attrs.has('data-i18n-href')).toBe(false);
+	});
+
+	it('keeps an explicit link hydration sets over server HTML that had it wrong', () => {
+		const a = anchor({ href: '/es/about', 'data-i18n-href': '/about' }); // rendered on /fr
+		rewriteAnchor(a, 'fr', config);
+		expect(a.attrs.get('href')).toBe('/es/about');
+		expect(a.attrs.has('data-i18n-href')).toBe(false);
 	});
 
 	it('drops stale data-i18n-href when href becomes external or is removed', () => {

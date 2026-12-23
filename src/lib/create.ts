@@ -10,6 +10,7 @@ import {
 	getLocales as rawGetLocales,
 	localizeHref as rawLocalizeHref
 } from './locale.ts';
+import { goto as rawGoto } from './navigation.ts';
 import { t as rawT } from './t.svelte.ts';
 import { translator as rawTranslator } from './translator.ts';
 import type {
@@ -42,6 +43,8 @@ export type I18nInstance<L extends LocalesMap> = {
 	getDefaultLocale: () => TypedLocaleInfo<L>;
 	getLocales: () => TypedLocaleInfo<L>[];
 	localizeHref: (href: string, locale?: LocaleCodeOf<L>) => string;
+	/** SvelteKit's `goto()`, staying in the active locale. */
+	goto: typeof rawGoto;
 	isLoadingLocale: (code?: LocaleCodeOf<L>) => boolean;
 	getLoadingLocale: () => LocaleCodeOf<L> | undefined;
 };
@@ -59,6 +62,7 @@ export function createI18n<L extends LocalesMap>(
 		getDefaultLocale: rawGetDefaultLocale,
 		getLocales: rawGetLocales,
 		localizeHref: rawLocalizeHref,
+		goto: rawGoto,
 		isLoadingLocale: rawIsLoadingLocale,
 		getLoadingLocale: rawGetLoadingLocale
 	} as I18nInstance<L>;

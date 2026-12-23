@@ -4,7 +4,12 @@ import type {
 	LocaleCode,
 	ResolvedI18nConfig
 } from './types.ts';
-import { clearReportedWarnings, warn, warnOnce } from './warnings.ts';
+import { clearReportedWarnings, notice, warn, warnOnce } from './warnings.ts';
+
+// Defined by the Vite plugin; without it, the browser build holds every locale file.
+declare const __SVELTE_I18N_CLIENT_LOCALES__: boolean | undefined;
+const KEEPS_CLIENT_LOCALES =
+	typeof __SVELTE_I18N_CLIENT_LOCALES__ === 'undefined' || __SVELTE_I18N_CLIENT_LOCALES__;
 
 export type MessageEntry = {
 	/** The locale whose dictionary holds the message. */
@@ -65,6 +70,13 @@ export async function loadDictionary(
 		cache.set(code, empty);
 		views.clear();
 		return empty;
+	}
+	if (import.meta.env?.DEV && typeof window !== 'undefined' && !KEEPS_CLIENT_LOCALES) {
+		notice(
+			'client-locales',
+			`Locale "${code}" was loaded in the browser. The production build leaves the full locale ` +
+				`files out, so this will fail there: pass \`svelteI18n({ clientLocales: true })\` to keep them.`
+		);
 	}
 	const promise = (async () => {
 		const mod = await loader();
@@ -198,20 +210,24 @@ export function resolveMessageIn(
 		entry = findEntry(key, locale, view.chain, read, config);
 		if (entry) view.entries.set(key, entry);
 	}
-	return report(entry, key, locale, config);
+	return report(entry, key, locale, config, true);
 }
 
 function report(
 	entry: MessageEntry | undefined,
 	key: string,
 	locale: LocaleCode,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig,
+	shipped = false
 ): MessageEntry | undefined {
 	if (!entry) {
 		warnOnce(
 			'missing-key',
 			`${locale}::${key}`,
-			`Translation key "${key}" not found in any locale.`
+			`Translation key "${key}" not found in any locale` +
+				(shipped
+					? `'s share for this page. If it exists, the route scanner missed the call that uses it.`
+					: '.')
 		);
 		return undefined;
 	}

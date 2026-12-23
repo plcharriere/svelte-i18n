@@ -4,7 +4,7 @@ import type { Dictionary, LocaleCode } from './types.ts';
  * Key-manifest entries (see the Vite plugin): a key (`cart.title`, or a subtree such as `cart`,
  * which ships every key under it), a prefix ending in `*` (`errors.*`, from
  * `` t(`errors.${code}`) ``), or `*` alone: every key, for a route that calls t() with a key the
- * scanner can't see.
+ * scanner can't see, and for one the manifest doesn't list.
  */
 export const ALL_KEYS = '*';
 
@@ -17,7 +17,7 @@ export function pruneDicts(
 	dicts: Record<LocaleCode, Dictionary>,
 	keys: string[]
 ): Record<LocaleCode, Dictionary> {
-	if (keys.includes(ALL_KEYS)) return dicts;
+	if (keys.includes(ALL_KEYS)) return everyKeyOnce(chain, dicts);
 	const wanted = leafKeys(chain, dicts, keys);
 	const out: Record<LocaleCode, Dictionary> = {};
 	const claimed = new Set<string>();
@@ -27,8 +27,9 @@ export function pruneDicts(
 		const picked: Dictionary = {};
 		for (const key of wanted) {
 			if (claimed.has(key)) continue;
+			// A text only: a locale where the key names a subtree doesn't have this one.
 			const value = lookup(dict, key);
-			if (value === undefined) continue;
+			if (typeof value !== 'string') continue;
 			setAt(picked, key, value);
 			claimed.add(key);
 		}
@@ -37,9 +38,35 @@ export function pruneDicts(
 	return out;
 }
 
+/** Every key, for `*`. The first dictionary loses nothing, so it's used as it is, not copied. */
+function everyKeyOnce(
+	chain: LocaleCode[],
+	dicts: Record<LocaleCode, Dictionary>
+): Record<LocaleCode, Dictionary> {
+	const [first, ...fallbacks] = chain.filter((code) => dicts[code]);
+	const out: Record<LocaleCode, Dictionary> = {};
+	if (first === undefined) return out;
+	out[first] = dicts[first];
+	const claimed = new Set<string>();
+	if (fallbacks.length > 0) collectLeaves(dicts[first], '', '', claimed);
+	for (const code of fallbacks) {
+		const picked: Dictionary = {};
+		const leaves = new Set<string>();
+		collectLeaves(dicts[code], '', '', leaves);
+		for (const key of leaves) {
+			if (claimed.has(key)) continue;
+			setAt(picked, key, lookup(dicts[code], key) as string);
+			claimed.add(key);
+		}
+		out[code] = picked;
+	}
+	return out;
+}
+
 /**
- * `keys` as leaf keys: each `prefix*`, and each key naming a subtree (`cart`), replaced by the leaves
- * under it in any locale of the chain, so a fallback can still supply the ones a locale lacks.
+ * `keys` as leaf keys: each `prefix*` replaced by the leaves under it in any locale of the chain, so
+ * a fallback can still supply the ones a locale lacks, and each key naming a subtree in one of them
+ * (`cart`) completed with the leaves under it.
  */
 function leafKeys(
 	chain: LocaleCode[],
@@ -48,14 +75,11 @@ function leafKeys(
 ): Set<string> {
 	const out = new Set<string>();
 	for (const key of keys) {
-		const prefix = key.endsWith('*')
-			? key.slice(0, -1)
-			: chain.some((code) => isSubtree(dicts[code], key))
-				? key + '.'
-				: undefined;
-		if (prefix === undefined) {
+		let prefix = key.slice(0, -1);
+		if (!key.endsWith('*')) {
 			out.add(key);
-			continue;
+			if (!chain.some((code) => isSubtree(dicts[code], key))) continue;
+			prefix = key + '.';
 		}
 		for (const code of chain) {
 			const dict = dicts[code];
@@ -98,7 +122,7 @@ function lookup(dict: Dictionary, key: string): Dictionary | string | undefined 
 }
 
 /** Set a value found by `lookup` (so no `__proto__` segment) at its dotted key. */
-function setAt(out: Dictionary, key: string, value: Dictionary | string): void {
+function setAt(out: Dictionary, key: string, value: string): void {
 	const parts = key.split('.');
 	let dst: Dictionary = out;
 	for (let i = 0; i < parts.length - 1; i++) {

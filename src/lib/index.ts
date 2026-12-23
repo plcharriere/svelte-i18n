@@ -14,6 +14,7 @@ export {
 	localizeHref
 } from './locale.ts';
 export { isLoadingLocale, getLoadingLocale } from './loading.svelte.ts';
+export { goto } from './navigation.ts';
 export { createI18nReroute, getRequestLocale } from './reroute.ts';
 export { getSeoLinks } from './seo.ts';
 export { translator, type Translate } from './translator.ts';
@@ -36,6 +37,7 @@ export type {
 	Dictionary,
 	RoutingMode,
 	SeoLinks,
+	SeoOptions,
 	I18nPageData,
 	TypedKey,
 	TypedArgs,

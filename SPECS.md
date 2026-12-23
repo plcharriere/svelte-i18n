@@ -183,8 +183,10 @@ Requirements for path mode:
 - Router integration should support browsing the default language through `/`-based routes without requiring the `/en` prefix.
 - Unsupported language-like prefixes must produce a not found response. The library must not silently strip or remap an unknown prefix, because doing so would mask broken links and produce two URLs (`/xx/about` and `/about`) for the same content.
 - For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML, and in the DOM after a client-side switch and whenever links are rendered or updated after hydration, so that a click keeps its `data-sveltekit-*` options and hover, copy-link and preloading see the localized URL. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone, as must anything written inside a `<script>`, a `<style>`, a `<textarea>` or a comment. An anchor that gains `download` or `rel="external"` after it was localized must get its original value back.
-- An unprefixed `goto('/x')` must be re-issued in the active locale. Link clicks must not be: links are already localized, so an unprefixed one is deliberate (a link to the default locale). The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves and keep their `goto()` options.
-- Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle.
+- The library must offer a `goto()` that localizes its URL and is otherwise SvelteKit's: same options, same promise. An unprefixed URL given to SvelteKit's own `goto()` must be re-issued in the active locale when SvelteKit announces it (not during another navigation). Link clicks must not be: links are already localized, so an unprefixed one is deliberate (a link to the default locale). The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves.
+- Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle. So must the relative ones that SvelteKit's `resolve()` gives on the server (`../login` on `/fr/account`).
+- `localizeHref()` must accept what `resolve()` returns on the server, relative to the page being rendered.
+- An `<a>` the library localized whose `href` the app then sets to another locale's URL must be left with that URL.
 - A locale root must be built without a trailing slash (`/fr`), matching SvelteKit's default `trailingSlash`.
 - Under SvelteKit's `paths.base`, the locale must be the first segment after the base (`/app/fr/about`), read from SvelteKit without extra configuration. Links, redirects, SEO links and `localizeHref()` must take and return paths that include the base, as SvelteKit's own `goto` and `redirect` do, and must leave paths outside the base unchanged.
 - Server-rendered `./` and `../` values (what SvelteKit's `resolve()` produces while rendering with `paths.relative`) must be resolved against the page URL and localized when they leave the active locale.
@@ -203,7 +205,7 @@ Requirements for cookie mode:
 - While prerendering, where a page has no query string, the `lang` parameter must be treated as absent.
 - The active locale must be resolved from a cookie when available.
 - If no locale cookie is available, the library must use the default language.
-- Unprefixed routes such as `/` and `/about` may render different locales depending on the resolved cookie value.
+- Unprefixed routes such as `/` and `/about` may render different locales depending on the resolved cookie value. Pages must therefore be sent with `Vary: Cookie`.
 
 ### Domain Mode
 
@@ -257,7 +259,8 @@ Path mode, cookie mode, and domain mode should be treated as distinct configurat
 - `strict?: boolean` — when `true`, validation events (missing keys, missing params, dotted schema keys, fallback-to-default, unknown locales) throw instead of emitting `console.warn`. Defaults to `false`.
 - `cookieName?: string` — name of the locale cookie used in `cookie` mode. Defaults to `'locale'`.
 - `domainFallback?: 'default' | '404'` — behavior in `domain` mode when the request host matches no configured locale. `'default'` serves the default language; `'404'` returns a 404. Defaults to `'default'`.
-- `seo?: boolean` — gate for the SEO helper defined in §12. When `false`, `getSeoLinks()` returns `undefined` so callers can wire `seo: getSeoLinks(...)` unconditionally without emitting tags. Defaults to `true`.
+- `seo?: boolean | { origin?: string; keepParams?: string[] }` — gate and options for the SEO helper defined in §12. When `false`, `getSeoLinks()` returns `undefined` so callers can wire `seo: getSeoLinks(...)` unconditionally without emitting tags. Defaults to `true`.
+- `timeZone?: string` — IANA time zone for dates and times in messages. Defaults to each machine's own. An unknown zone must be rejected at initialization.
 - `syncTabs?: boolean` — cross-tab locale sync via `BroadcastChannel` in `cookie` mode. Defaults to `true`. No effect outside cookie mode.
 - `syncChannel?: string` — `BroadcastChannel` name used when `syncTabs` is enabled. Defaults to `'svelte-i18n'`.
 - `defaultLocalePath?: 'redirect' | 'allow' | '404'` — path mode: what a request for the default locale's prefixed URL (`/en/about`) gets. `'redirect'` (301, or 308 for non-GET requests) to the unprefixed URL, `'allow'` serves both, `'404'` rejects it. Defaults to `'redirect'`.
@@ -353,7 +356,7 @@ The library must provide a translation function named `t`.
 - The same placeholder may appear multiple times in a single translation string.
 - If a translation key cannot be resolved after fallback, `t()` must return an empty string.
 - Missing translation keys must produce a backend warning.
-- If a param is missing during message resolution, the library must report it and substitute a neutral value so the rest of the message still renders: `0` for number and plural arguments, the `other` branch for a select, and an empty string for plain variables. A date or time has no neutral value: a message missing one must render empty rather than show a made-up date.
+- If a param is missing during message resolution, the library must report it and substitute a neutral value so the rest of the message still renders: `0` for number and plural arguments, the `other` branch for a select, and an empty string for plain variables. A date or time has no neutral value: a message missing one, or given `null`, must render empty rather than show a made-up date.
 - Missing params must produce a backend warning.
 - Only the params a call actually uses count: an argument inside a `select` or `plural` branch that isn't shown must not be reported as missing, nor blank the message.
 
@@ -472,7 +475,7 @@ The library must support server-side rendering for localized routes and client-s
 - The active locale for server rendering must be derived before rendering localized content.
 - The client must hydrate using the same locale and translation data as the server-rendered response.
 - Changing the locale on the client must not require a full page reload.
-- Locale switching should preserve the current page and application state as much as possible.
+- Locale switching should preserve the current page and application state as much as possible, including the scroll position and focus.
 - Changing the locale on the client must update the URL to the localized route through client-side navigation.
 - Locale switching should behave like a standard Svelte route transition rather than a full document navigation.
 - Changing the locale should navigate to the equivalent route in the target locale.
@@ -797,7 +800,8 @@ The library must support typed translation authoring through `schema()` and `typ
 - Typed message params should be derived from the combined param usage across all locales for the same translation key.
 - If multiple locales define different params for the same translation key, the resulting `t()` param type must include all of those params.
 - This combined param type may therefore require params that are only used by some locales.
-- When the key is a union (`t(ok ? 'a' : 'b')`), params must be required if any of the keys is typed, with the params of all of them.
+- When the key is a union (`t(ok ? 'a' : 'b')`), params must be required if any of the keys is typed, with the params of all of them. When it is every key of the schema (`t(key)` with `key: TypedKey<…>`), no params can suit all messages: they must be optional.
+- An unfinished or misspelt key must not make type checking slow, whatever the number of locales and typed messages.
 
 ### Schema Registration
 
@@ -896,7 +900,7 @@ The library must support validation and document-level locale integration.
 
 ### Warning Codes
 
-Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported once per key, capped at 1,000 distinct keys per code per process, after which a single notice says further warnings are suppressed. In strict mode every occurrence throws.
+Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported once per key, capped at 1,000 distinct keys per code per process, after which a single notice says further warnings are suppressed. In strict mode every occurrence throws. `quoted-placeholder`, `unlocalized-goto`, `client-locales` and `seo-origin` are advice: they are given once per process (once per message for `quoted-placeholder`) and never throw.
 
 | Code | When |
 | --- | --- |
@@ -908,6 +912,10 @@ Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported o
 | `unknown-locale` | `setLocale()` was called with an unconfigured code. |
 | `no-domain-mapping` | Domain mode: `setLocale()` to a locale with no domain of its own. |
 | `dotted-schema-key` | A locale file uses a dotted property name instead of nested objects. |
+| `quoted-placeholder` | A message has an apostrophe right before a placeholder (`d'{count}`), which ICU reads as a quote. Development only. |
+| `unlocalized-goto` | SvelteKit's own `goto('/x')` had to be issued again in the active locale. Development only. |
+| `client-locales` | A locale was loaded in the browser, which the production build won't allow. Development only. |
+| `seo-origin` | Pages are prerendered without SvelteKit's `paths.origin`. |
 | `invalid-locale-code` | A configured code isn't a BCP 47 tag; formatting uses the corrected tag (`zh_TW` → `zh-TW`) or the runtime default. |
 
 ## 12. SEO Link Integration
@@ -922,7 +930,10 @@ The library must support locale-aware SEO link generation for use in `<svelte:he
 - The SEO helper may provide an `x-default` URL for the default locale entrypoint.
 - The SEO helper should return structured data that the application can render into `<link>` tags inside `<svelte:head>`.
 - In `cookie` mode, the SEO helper must generate alternate locale links using the `?lang=` query parameter.
-- SEO URLs must not carry the page's own query string or fragment.
+- SEO URLs must not carry the page's own fragment, nor its query string except the parameters listed in `seo.keepParams`.
+- SEO URLs must use `seo.origin` when it is set (only its protocol in `domain` mode), and the request's origin otherwise. Prerendering on SvelteKit's placeholder origin must produce a warning, with or without `seo.origin`: its crawler only follows hreflang links to the origin it renders on.
+- In `domain` mode, URLs must use each domain's own port, not the request's.
+- `hreflang` and `<html lang>` must be valid language tags: `zh-TW` for a locale configured as `zh_TW`.
 
 ### Example API Shape
 
@@ -1021,12 +1032,16 @@ The library may ship, on each request, only the translation keys statically refe
 - The plugin must produce a per-route manifest keyed by `event.route.id`, mapping each route to the set of dotted keys referenced from that route's component tree.
 - Installing the plugin must not require additional wiring in `hooks.server.ts`. The consumer's `createI18nHandle()` call with no arguments must automatically pick up the manifest.
 - Consumers must be able to override or supply their own manifest by passing `keyManifest` to `createI18nHandle()`.
+- Scoping must apply in development as in production, also when the library is installed from npm and an adapter pre-bundles server dependencies.
 - When a manifest is available, the server handle must prune `event.locals.i18n.dictionaries` to only the keys the active route statically references.
 - Pruning must be fallback-aware: each locale in the fallback chain must ship only the keys its descendant locale is missing. When the active locale is complete for a route, its ancestor locales must ship as empty subsets.
-- Unknown routes — those not present in the manifest (for example, 404 error pages) — must ship the full dictionaries. The library must never refuse to render a route because its keys were not enumerated at build time.
-- A literal first argument ships that key, with or without a TypeScript assertion (`t('cart.title' as Key)`). A template literal or concatenation with a static head (`` t(`errors.${code}`) ``, `t('errors.' + code)`) ships every key under that prefix, recorded in the manifest as `errors.*`.
+- URLs no route matches (404) must ship the keys of the root layout and root error page, listed in the manifest as `notFound`.
+- Routes not present in the manifest must ship every key. The library must never refuse to render a route because its keys were not enumerated at build time.
+- Whatever is shipped, each key must ship once, from the first locale of the chain that has a text for it, and `t()` must find in it exactly what it would find in the full dictionaries.
+- With the plugin, the manifest and the locale files imported by the file that calls `createI18n()` must not be part of the browser build, unless `clientLocales: true` asks for the locale files. Other imports of files in the locale directory must be left alone. Without the locale files, `loadDictionary()` and `loadChain()` must reject in the browser with an error naming that option, and give a notice in development. A browser build that left no locale file out must produce a warning.
+- A literal first argument ships that key, with or without a TypeScript assertion (`t('cart.title' as Key)`). A ternary ships the keys of both sides. A template literal or concatenation with a static head (`` t(`errors.${code}`) ``, `t('errors.' + code)`) ships every key under that prefix, recorded in the manifest as `errors.*`.
 - A manifest key naming a subtree (`cart`) ships every leaf under it, each from the first locale of the chain that has it.
-- A key the scanner can't read (`t(someVar)`, or any first argument that isn't a plain string) must never be pruned away silently: routes that render such a call must ship full dictionaries (manifest entry `*`), and the plugin must warn once per call with its file and line. Calls in comments, function declarations, calls to a `t` the file doesn't import or destructure, and an apostrophe-`t` in text (`don't (ever)`) must not count.
+- A key the scanner can't read (`t(someVar)`, or any first argument that isn't a plain string), a `t` passed on instead of called (`keys.map(t)`, `menu(t)`, `{t}` as a prop) and an `import()` whose module isn't a plain string must never be pruned away silently: routes that render such a call must ship full dictionaries (manifest entry `*`), and the plugin must warn once per call with its file and line. Calls in comments, function declarations, calls to a `t` the file doesn't import or destructure, and an apostrophe-`t` in text (`don't (ever)`) must not count.
 
 ### Consumer Setup Example
 

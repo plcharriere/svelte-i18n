@@ -22,3 +22,9 @@ export function intlLocale(code: LocaleCode): string | undefined {
 	tags.set(code, tag);
 	return tag;
 }
+
+/** The language tag to publish for a locale (`<html lang>`, `hreflang`): `zh-TW` for `zh_TW`. A code
+ *  that isn't a tag in any spelling is published as it is. */
+export function languageTag(code: LocaleCode): string {
+	return intlLocale(code) ?? code;
+}

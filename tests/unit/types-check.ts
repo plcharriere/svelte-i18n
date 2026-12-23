@@ -33,6 +33,12 @@ export type UnionOfPlain = Assert<
 	IsEqual<TypedArgs<S, 'nav.home' | 'errors.404'>, [params?: Record<string, unknown>]>
 >;
 
+// Any key at all, as in `(key: TypedKey<S>) => t(key)`: no params can suit every message.
+export type AnyKey = Assert<IsEqual<TypedArgs<S, TypedKey<S>>, [params?: Record<string, unknown>]>>;
+// The one key of a one-message schema is still that message, not "any key".
+type One = { cart: { items: TypedMessageBrand<{ count: number }> } };
+export type OnlyKey = Assert<IsEqual<TypedArgs<One, 'cart.items'>, [params: { count: number }]>>;
+
 // A locale annotated with the loose `Dictionary` type accepts any key instead of TS2589.
 type Loose = { app: Dictionary };
 export type LooseKeys = Assert<IsEqual<TypedKey<Loose>, `app.${string}`>>;

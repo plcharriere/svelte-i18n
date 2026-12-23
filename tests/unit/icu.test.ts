@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import IntlMessageFormat from 'intl-messageformat';
+import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
 import { clearIcuCache, formatMessage } from '../../src/lib/icu.ts';
 
 beforeEach(() => {
@@ -67,6 +69,17 @@ describe('formatMessage', () => {
 		).toBe('Due 1/5/26!');
 	});
 
+	it('treats a null date as missing: Intl would format it as 1970', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(formatMessage('en', 'Published {d, date, medium}', { d: null }, ctx('pub'))).toBe('');
+		expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringContaining('missing-param')]);
+		// Also inside the branch that is shown; null stays an ordinary value elsewhere.
+		const msg = '{s, select, a {On {d, date, medium}} other {Hi {name}}}';
+		expect(formatMessage('en', msg, { s: 'a', d: null }, ctx('branch'))).toBe('');
+		expect(formatMessage('en', msg, { s: 'b', d: null, name: null }, ctx('branch'))).toBe('Hi ');
+		expect(warn).toHaveBeenCalledTimes(2);
+	});
+
 	it('missing plain variable resolves to empty string', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect(formatMessage('en', 'Hello {name}', {}, ctx('g'))).toBe('Hello ');
@@ -132,6 +145,39 @@ describe('formatMessage', () => {
 		expect(formatMessage('en', 'Hello {name}', undefined, ctx('g'))).toBe(
 			'Hello '
 		);
+	});
+});
+
+describe('formatMessage — time zone', () => {
+	const at = { d: new Date('2026-11-05T02:00:00Z') };
+	const show = (message: string) => formatMessage('en', message, at, ctx('when'));
+	it("formats dates and times in the config's time zone, not the machine's", () => {
+		setCurrentConfig(normalizeConfig({ locales: { en: {} }, timeZone: 'America/Los_Angeles' }));
+		expect(show('{d, date, medium} {d, time, short}')).toMatch(/^Nov 4, 2026 6:00\sPM$/);
+		expect(show('{d, date, ::yyyyMMdd}')).toBe('11/04/2026');
+		setCurrentConfig(normalizeConfig({ locales: { en: {} }, timeZone: 'Asia/Tokyo' }));
+		expect(show('{d, date, medium} {d, time, short}')).toMatch(/^Nov 5, 2026 11:00\sAM$/);
+		setCurrentConfig(normalizeConfig({ locales: { en: {} } }));
+		expect(show('{d, date, medium}')).toBe(new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(at.d));
+	});
+});
+
+describe('formatMessage — compiled messages', () => {
+	it('format as intl-messageformat does, number and date skeletons included', () => {
+		const params = { n: 1234.5, p: 0.256, d: new Date(2026, 0, 5, 14, 30), c: 3, g: 'a', x: 'y' };
+		for (const message of [
+			'{n, number, ::currency/EUR} {n, number, ::compact-short} {n, number, ::.00}',
+			'{p, number, ::percent scale/100} {p, number, percent} {n, number, ::sign-always group-off}',
+			'{d, date, ::yMMMdjm} {d, time, ::Hms} {d, date, full} {d, time, long}',
+			'{c, plural, offset:1 =0 {none} one {# other} other {{x} and # others}}',
+			'{c, selectordinal, one {#st} few {#rd} other {#th}} {g, select, a {{x}} other {}}',
+			"it''s '{quoted}' <b>{x}</b> #"
+		]) {
+			for (const locale of ['en', 'fr', 'ar']) {
+				const want = new IntlMessageFormat(message, locale, undefined, { ignoreTag: true }).format(params);
+				expect(formatMessage(locale, message, params, ctx('k'))).toBe(want);
+			}
+		}
 	});
 });
 

@@ -76,6 +76,7 @@ function makeConfig(
 		cookieName: 'locale',
 		domainFallback: 'default' as const,
 		seo: true,
+		seoKeepParams: [],
 		syncTabs: overrides.syncTabs ?? true,
 		syncChannel: overrides.syncChannel ?? 'svelte-i18n',
 		warnings: true,
