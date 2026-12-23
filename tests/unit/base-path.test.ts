@@ -209,6 +209,31 @@ describe('the rest of path mode under a base', () => {
 		expect(localizeHref('/about')).toBe('/about');
 	});
 
+	it('localizeHref leaves paths outside the base alone in cookie and domain modes too', () => {
+		setClientLocaleAccessor(() => 'en');
+		setCurrentConfig({
+			...normalizeConfig({
+				mode: 'cookie',
+				defaultLocale: 'en',
+				locales: { en: {}, fr: {} }
+			}),
+			base: '/app'
+		});
+		expect(localizeHref('/app/about', 'fr')).toBe('/app/about?lang=fr');
+		expect(localizeHref('/other/about', 'fr')).toBe('/other/about');
+
+		setCurrentConfig({
+			...normalizeConfig({
+				mode: 'domain',
+				defaultLocale: 'en',
+				locales: { en: { domains: ['example.com'] }, fr: { domains: ['example.fr'] } }
+			}),
+			base: '/app'
+		});
+		expect(localizeHref('/app/about', 'fr')).toBe('//example.fr/app/about');
+		expect(localizeHref('/other/about', 'fr')).toBe('/other/about');
+	});
+
 	it('the navigation fallback re-prefixes inside the base only', () => {
 		const nav = (path: string) =>
 			({ type: 'goto', to: { url: new URL(`http://x${path}`) } }) as Parameters<

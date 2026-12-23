@@ -19,11 +19,17 @@ const PLURAL = 6; // `plural` and `selectordinal`
 type AstNode = {
 	type: number;
 	value?: string;
+	offset?: number;
+	pluralType?: 'cardinal' | 'ordinal';
 	options?: Record<string, { value: AstNode[] }>;
 };
 
+// Every argument of a message, whichever branch it sits in. When some sit inside a `select` or
+// `plural` branch, the AST is kept too, to tell which ones a given call actually needs.
+type ArgAnalysis = { all: ArgInfo; ast?: AstNode[] };
+
 const formatterCache: Map<string, Cache> = new Map();
-const argInfoCache: Map<string, ArgInfo> = new Map();
+const argInfoCache: Map<string, ArgAnalysis> = new Map();
 
 // One set of Intl formatters shared by every compiled message. By default each message makes its
 // own, which is about a third of its memory. Keyed, like intl-messageformat's, by the arguments.
@@ -69,28 +75,83 @@ function getFormatter(locale: string, message: string): IntlMessageFormat {
 	return formatter;
 }
 
-function collectArgInfo(message: string, formatter: IntlMessageFormat): ArgInfo {
+function analyzeArgs(message: string, formatter: IntlMessageFormat): ArgAnalysis {
 	const cached = argInfoCache.get(message);
 	if (cached) return cached;
-	const info: ArgInfo = new Map();
-	walkAst(formatter.getAst() as unknown as AstNode[], info);
-	argInfoCache.set(message, info);
-	return info;
+	const ast = formatter.getAst() as unknown as AstNode[];
+	const all: ArgInfo = new Map();
+	const analysis: ArgAnalysis = collectArgs(ast, all) ? { all, ast } : { all };
+	argInfoCache.set(message, analysis);
+	return analysis;
 }
 
-function walkAst(nodes: AstNode[], info: ArgInfo): void {
+function recordArg(node: AstNode, info: ArgInfo): void {
+	const name = node.value!;
+	if (node.type === NUMBER || node.type === PLURAL) info.set(name, 'number');
+	else if (node.type === DATE || node.type === TIME) info.set(name, 'date');
+	else if (node.type === SELECT) info.set(name, 'select');
+	// A plain `{x}` doesn't override a typed use of the same name elsewhere.
+	else if (!info.has(name)) info.set(name, 'variable');
+}
+
+/** Record every argument under `nodes`. Returns whether some sit inside a branch. */
+function collectArgs(nodes: AstNode[], info: ArgInfo, inBranch = false): boolean {
+	let nested = false;
 	for (const node of nodes) {
 		if (node.type === LITERAL || typeof node.value !== 'string') continue;
-		const name = node.value;
-		if (node.type === NUMBER || node.type === PLURAL) info.set(name, 'number');
-		else if (node.type === DATE || node.type === TIME) info.set(name, 'date');
-		else if (node.type === SELECT) info.set(name, 'select');
-		// A plain `{x}` doesn't override a typed use of the same name elsewhere.
-		else if (!info.has(name)) info.set(name, 'variable');
-		if (node.options) {
-			for (const option of Object.values(node.options)) walkAst(option.value, info);
+		recordArg(node, info);
+		if (inBranch) nested = true;
+		if (!node.options) continue;
+		for (const option of Object.values(node.options)) {
+			if (collectArgs(option.value, info, true)) nested = true;
 		}
 	}
+	return nested;
+}
+
+/**
+ * Record the arguments this call needs: those outside any branch, and those of the `select` and
+ * `plural` branches that `params` selects, picked as intl-messageformat picks them. A message
+ * mustn't ask for `{when}` when it sits in a branch that isn't shown.
+ */
+function collectActiveArgs(
+	nodes: AstNode[],
+	locale: string | undefined,
+	params: Record<string, unknown> | undefined,
+	info: ArgInfo
+): void {
+	for (const node of nodes) {
+		if (node.type === LITERAL || typeof node.value !== 'string') continue;
+		recordArg(node, info);
+		if (!node.options) continue;
+		const raw = params?.[node.value];
+		if (node.type === SELECT) {
+			const key = raw === undefined ? '' : String(raw);
+			const branch =
+				(Object.hasOwn(node.options, key) ? node.options[key] : undefined) ?? node.options.other;
+			if (branch) collectActiveArgs(branch.value, locale, params, info);
+		} else if (node.type === PLURAL) {
+			const num = raw === undefined ? 0 : Number(raw);
+			const exactKey = `=${raw === undefined ? 0 : raw}`;
+			let branch = Object.hasOwn(node.options, exactKey) ? node.options[exactKey] : undefined;
+			if (!branch) {
+				const rule = formatters
+					.getPluralRules(locale, { type: node.pluralType ?? 'cardinal' })
+					.select(num - (node.offset || 0));
+				branch =
+					(Object.hasOwn(node.options, rule) ? node.options[rule] : undefined) ??
+					node.options.other;
+			}
+			if (branch) collectActiveArgs(branch.value, locale, params, info);
+		}
+	}
+}
+
+function lacksAny(info: ArgInfo, params: Record<string, unknown> | undefined): boolean {
+	for (const name of info.keys()) {
+		if (!params || params[name] === undefined) return true;
+	}
+	return false;
 }
 
 // No `{`/`}` placeholders and no `''` escape: ICU would return the text unchanged (a lone `'` is
@@ -112,7 +173,13 @@ export function formatMessage(
 	if (!ICU_SYNTAX_RE.test(message)) return message;
 	try {
 		const formatter = getFormatter(locale, message);
-		const info = collectArgInfo(message, formatter);
+		const { all, ast } = analyzeArgs(message, formatter);
+		let info = all;
+		// Something is missing, and some arguments sit in branches: see which ones are needed.
+		if (ast && lacksAny(all, params)) {
+			info = new Map();
+			collectActiveArgs(ast, intlLocale(locale), params, info);
+		}
 
 		let input: Record<string, unknown> | undefined = params;
 		if (info.size > 0) {

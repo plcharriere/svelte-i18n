@@ -36,10 +36,16 @@ export interface I18nHandleOptions {
 
 type PrunedEntry = { sources: Dictionary[]; result: Record<LocaleCode, Dictionary> };
 
+// How many pruned results a handle keeps. Each costs about 75 bytes per key, so routes × locales
+// of them would reach hundreds of megabytes on a large site; building one again takes well under
+// a millisecond.
+const MAX_PRUNED_ENTRIES = 1000;
+
 export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 	const manifest = options.keyManifest ?? builtinManifest;
 	// Pruned dictionaries per route + locale, reused while the source dictionaries are the same
-	// objects (they are, once loaded). Bounded by the manifest's routes × the configured locales.
+	// objects (they are, once loaded). The most recently used ones are kept: a Map iterates in
+	// insertion order, so a hit is moved to the end and the first entry is the one to drop.
 	const pruned = new Map<string, PrunedEntry>();
 
 	/** The dictionaries shipped to the browser: the locale's fallback chain, pruned to the keys the
@@ -55,14 +61,24 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 			const dict = getCachedDictionary(c);
 			if (dict) dictionaries[c] = dict;
 		}
-		const keys = routeId ? manifest.routes[routeId] : undefined;
+		const keys =
+			routeId && Object.hasOwn(manifest.routes, routeId) ? manifest.routes[routeId] : undefined;
 		if (!routeId || !keys) return dictionaries;
 
 		const cacheKey = `${routeId}\u0000${code}`;
 		const sources = chain.map((c) => dictionaries[c]);
 		const hit = pruned.get(cacheKey);
-		if (hit && hit.sources.every((d, i) => d === sources[i])) return hit.result;
+		if (hit) pruned.delete(cacheKey);
+		if (
+			hit &&
+			hit.sources.length === sources.length &&
+			hit.sources.every((d, i) => d === sources[i])
+		) {
+			pruned.set(cacheKey, hit);
+			return hit.result;
+		}
 		const result = pruneDicts(chain, dictionaries, keys);
+		if (pruned.size >= MAX_PRUNED_ENTRIES) pruned.delete(pruned.keys().next().value!);
 		pruned.set(cacheKey, { sources, result });
 		return result;
 	};

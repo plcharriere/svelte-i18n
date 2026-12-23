@@ -250,6 +250,38 @@ describe('createI18nHandle — path mode', () => {
 		expect(transformedHtml).toContain('<a href="/fr?x=1">explicit</a>');
 	});
 
+	it('does not corrupt other attributes, skips uppercase EXTERNAL/DOWNLOAD, and skips scripts/comments/textarea', async () => {
+		setPathConfig();
+		const event = makeEvent('http://x/fr/about');
+		const html = [
+			`<a title="see href='/fake'" href="/real">a</a>`,
+			`<a data-tip="rel='external'" href="/ok">b</a>`,
+			`<a data-note="data-i18n-href" href="/ok2">c</a>`,
+			`<a rel="nofollow EXTERNAL" href="/admin">d</a>`,
+			`<a DOWNLOAD href="/brochure.pdf">e</a>`,
+			`<script>const tpl = '<a href="/in-script">s</a>';</script>`,
+			`<textarea><a href="/in-textarea">t</a></textarea>`,
+			`<!-- <a href="/in-comment">c</a> -->`
+		].join('\n');
+		const { transformedHtml } = await callHandle(event, html);
+		expect(transformedHtml).toContain(
+			`<a title="see href='/fake'" href="/fr/real" data-i18n-href="/real">a</a>`
+		);
+		expect(transformedHtml).toContain(
+			`<a data-tip="rel='external'" href="/fr/ok" data-i18n-href="/ok">b</a>`
+		);
+		expect(transformedHtml).toContain(
+			`<a data-note="data-i18n-href" href="/fr/ok2" data-i18n-href="/ok2">c</a>`
+		);
+		expect(transformedHtml).toContain(`<a rel="nofollow EXTERNAL" href="/admin">d</a>`);
+		expect(transformedHtml).toContain(`<a DOWNLOAD href="/brochure.pdf">e</a>`);
+		expect(transformedHtml).toContain(
+			`<script>const tpl = '<a href="/in-script">s</a>';</script>`
+		);
+		expect(transformedHtml).toContain(`<textarea><a href="/in-textarea">t</a></textarea>`);
+		expect(transformedHtml).toContain(`<!-- <a href="/in-comment">c</a> -->`);
+	});
+
 	it('localizes <form action> and skips download / rel=external anchors', async () => {
 		setPathConfig();
 		const event = makeEvent('http://x/fr/about');
@@ -288,6 +320,38 @@ describe('createI18nHandle — path mode', () => {
 		expect(transformedHtml).toContain('<a\nhref="/fr/multi-line" data-i18n-href="/multi-line">');
 		expect(transformedHtml).toContain('<form action="/fr/f" data-i18n-action="/f">');
 		expect(transformedHtml).toContain('<a href="/fr/inner" data-i18n-href="/inner">');
+	});
+
+	it('ends raw text where a browser does: any-case end tags, `<!-->`, or the end of the document', async () => {
+		setPathConfig();
+		const run = async (html: string) =>
+			(await callHandle(makeEvent('http://x/fr/about'), html)).transformedHtml;
+		expect(await run(`<SCRIPT>'<a href="/s">'</SCRIPT><a href="/after">a</a>`)).toBe(
+			`<SCRIPT>'<a href="/s">'</SCRIPT><a href="/fr/after" data-i18n-href="/after">a</a>`
+		);
+		// `<!-->` and `<!--->` are complete, empty comments.
+		expect(await run(`<!--><a href="/a">a</a><!---><a href="/b">b</a><!-- x -->`)).toBe(
+			`<!--><a href="/fr/a" data-i18n-href="/a">a</a><!---><a href="/fr/b" data-i18n-href="/b">b</a><!-- x -->`
+		);
+		// Never closed: everything after it is its content.
+		expect(await run(`<a href="/a">a</a><!-- <a href="/b">b</a>`)).toBe(
+			`<a href="/fr/a" data-i18n-href="/a">a</a><!-- <a href="/b">b</a>`
+		);
+		expect(await run(`<a href="/a">a</a><textarea><a href="/b">b</a>`)).toBe(
+			`<a href="/fr/a" data-i18n-href="/a">a</a><textarea><a href="/b">b</a>`
+		);
+	});
+
+	it('stays linear on unterminated scripts, styles, textareas and comments (was ~2 s)', async () => {
+		setPathConfig();
+		const links = '<p>text</p><a href="/x">x</a>'.repeat(3000);
+		for (const opener of ['<script ', '<style ', '<textarea ', '<!-- ']) {
+			const html = (opener + 'x ').repeat(20000) + links;
+			const start = performance.now();
+			const { transformedHtml } = await callHandle(makeEvent('http://x/fr/about'), html);
+			expect(performance.now() - start).toBeLessThan(500);
+			expect(transformedHtml).toBe(html); // all of it is the first opener's content
+		}
 	});
 
 	it("localizes hrefs with an apostrophe, which Svelte doesn't escape", async () => {
@@ -486,6 +550,35 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		expect(third.fr).toEqual({ a: 'A-fr v2' });
 	});
 
+	it('keeps a bounded number of pruned results, the most recently used ones', async () => {
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {} } })
+		);
+		primeDictionary('en', { a: 'A', b: 'B' });
+		primeDictionary('fr', { a: 'A-fr', b: 'B-fr' });
+		const routes: Record<string, string[]> = {};
+		for (let i = 0; i < 3000; i++) routes[`/r${i}`] = ['a'];
+		const handleFn = createI18nHandle({ keyManifest: { routes } });
+		const visit = async (i: number) => {
+			const event = makeEvent(`http://x/fr/r${i}`, { routeId: `/r${i}` });
+			await handleFn({
+				event,
+				resolve: (async () => new Response('')) as Parameters<typeof handleFn>[0]['resolve']
+			});
+			return (event.locals as { i18n: { dictionaries: Record<string, unknown> } }).i18n
+				.dictionaries;
+		};
+		// A site with thousands of routes and many locales must not keep a pruned copy of every
+		// combination for the life of the process (about 75 bytes per key each).
+		const first = await visit(0);
+		for (let i = 1; i < 500; i++) await visit(i);
+		expect(await visit(0)).toBe(first); // still held: used recently enough
+		for (let i = 500; i < 3000; i++) await visit(i);
+		const again = await visit(0);
+		expect(again).not.toBe(first); // dropped since, and built again on demand
+		expect(again).toEqual(first);
+	});
+
 	it('ships the full dictionary when route is not in the manifest', async () => {
 		setCurrentConfig(
 			normalizeConfig({
@@ -529,6 +622,55 @@ describe('createI18nHandle — keyManifest pruning', () => {
 			}
 		).i18n.dictionaries;
 		expect(dicts.en).toEqual({ a: 'A', b: 'B' });
+	});
+
+	it('ignores Object.prototype keys in manifest.routes', async () => {
+		setCurrentConfig(normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {} } }));
+		primeDictionary('en', { a: 'A' });
+		const handleFn = createI18nHandle({ keyManifest: { routes: { '/': ['a'] } } });
+		const event = makeEvent('http://x/about', { routeId: 'toString' });
+		await handleFn({
+			event,
+			resolve: (async () => new Response('')) as Parameters<typeof handleFn>[0]['resolve']
+		});
+		const dicts = (event.locals as { i18n: { dictionaries: Record<string, unknown> } }).i18n
+			.dictionaries;
+		expect(dicts.en).toEqual({ a: 'A' });
+	});
+
+	it('invalidates the pruned cache when the fallback chain grows', async () => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'path',
+				defaultLocale: 'en',
+				locales: { en: {}, 'en-GB': { parent: 'en' } }
+			})
+		);
+		primeDictionary('en', { a: 'en-a' });
+		primeDictionary('en-GB', {});
+		const handleFn = createI18nHandle({ keyManifest: { routes: { '/': ['a', 'b'] } } });
+		const run = async () => {
+			const event = makeEvent('http://x/en-GB/', { routeId: '/' });
+			await handleFn({
+				event,
+				resolve: (async () => new Response('')) as Parameters<typeof handleFn>[0]['resolve']
+			});
+			return (event.locals as { i18n: { dictionaries: Record<string, unknown> } }).i18n
+				.dictionaries;
+		};
+		expect(await run()).toEqual({ 'en-GB': {}, en: { a: 'en-a' } });
+
+		// Fallback chain grows from ['en-GB', 'en'] to ['en-GB', 'en', 'es']: the third source must
+		// invalidate the cached entry even though the first two dictionary objects are unchanged.
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'path',
+				defaultLocale: 'es',
+				locales: { es: {}, en: {}, 'en-GB': { parent: 'en' } }
+			})
+		);
+		primeDictionary('es', { b: 'es-b' });
+		expect(await run()).toEqual({ 'en-GB': {}, en: { a: 'en-a' }, es: { b: 'es-b' } });
 	});
 });
 

@@ -35,6 +35,7 @@ const SCRIPT_RE = /<script\b[^>]*>([\s\S]*?)<\/script>/g;
 // `import { t as tr, translator } from …` (after an optional default import) and
 // `const { t: tr } = createI18n(…)`: the names a file binds, and what it calls `t`/`translator`.
 const IMPORT_NAMES_RE = /\bimport\s*(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\b/g;
+const EXPORT_NAMES_RE = /\bexport\s*(?:type\s+)?\{([^}]*)\}/g;
 const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=/g;
 const SPEC_RE = /^\s*(?:type\s+)?([\w$]+)\s*(?:(?:\bas\b|:)\s*([\w$]+))?\s*$/;
 
@@ -49,22 +50,52 @@ const escapeRe = (s: string) => s.replace(/[$]/g, '\\$');
 /** The names `t` and `translator` go by in the app: their own, plus every alias a file gives them. */
 type Names = { t: Set<string>; translator: Set<string> };
 
-/** Each `[imported, local]` pair a file's import lists and object destructurings declare. */
-function* bindings(src: string): Generator<[string, string]> {
-	for (const re of [IMPORT_NAMES_RE, DESTRUCTURE_RE]) {
-		for (const m of src.matchAll(re)) {
-			for (const spec of m[1].split(',')) {
-				const b = SPEC_RE.exec(spec);
-				if (b) yield [b[1], b[2] ?? b[1]];
+/**
+ * Each `[imported, local]` pair a file's import lists and object destructurings declare. Given the
+ * file's readings (see `readings`), so a comment between the braces doesn't hide a name.
+ */
+function* bindings(texts: string[]): Generator<[string, string]> {
+	for (const text of texts) {
+		for (const re of [IMPORT_NAMES_RE, DESTRUCTURE_RE]) {
+			for (const m of text.matchAll(re)) {
+				for (const spec of m[1].split(',')) {
+					const b = SPEC_RE.exec(spec);
+					if (b) yield [b[1], b[2] ?? b[1]];
+				}
 			}
 		}
 	}
 }
 
-function addAliases(src: string, names: Names): void {
-	for (const [name, local] of bindings(src)) {
-		if (name === 't' || name === 'translator') names[name].add(local);
+/** What a file calls `t` and `translator`: import aliases, renamed destructurings, and the names
+ *  a barrel re-exports them under (`export { t as tr } from './i18n'`). */
+function extractAliases(texts: string[]): { t: string[]; translator: string[] } {
+	const t = new Set<string>();
+	const translator = new Set<string>();
+	const add = (name: string, local: string) => {
+		if (name === 't') t.add(local);
+		else if (name === 'translator') translator.add(local);
+	};
+	for (const [name, local] of bindings(texts)) add(name, local);
+	for (const text of texts) {
+		for (const m of text.matchAll(EXPORT_NAMES_RE)) {
+			for (const spec of m[1].split(',')) {
+				const b = SPEC_RE.exec(spec);
+				if (b) add(b[1], b[2] ?? b[1]);
+			}
+		}
 	}
+	return { t: [...t], translator: [...translator] };
+}
+
+function sameList(a: string[], b: string[]): boolean {
+	return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function sameSet(a: Set<string>, b: Set<string>): boolean {
+	if (a.size !== b.size) return false;
+	for (const v of a) if (!b.has(v)) return false;
+	return true;
 }
 
 type KeyArg =
@@ -122,14 +153,32 @@ const blankComments = (src: string) =>
 		str ? m : comment !== undefined ? lead + blank(comment) : blank(m)
 	);
 
+/**
+ * A source as written and with its comments blanked, to look for imports and bound names in both.
+ * As written, a comment between an import's braces hides the import (`Card, // don't remove`);
+ * blanked, a `//` the comment pattern misreads could hide one instead. Following both only ever
+ * adds files and names, which errs on the side of shipping keys.
+ */
+function readings(src: string): string[] {
+	const uncommented = blankComments(src);
+	return uncommented === src ? [src] : [src, uncommented];
+}
+
 type Dynamic = { line: number; call: string };
 type ScanResult = { keys: Set<string>; dynamic: Dynamic[] };
 
-/** The keys a file's t() calls use: literal keys, prefixes as `prefix*`, and the dynamic calls. */
-function scanKeys(src: string, names: Names): ScanResult {
+/**
+ * The keys a file's t() calls use: literal keys, prefixes as `prefix*`, and the dynamic calls.
+ * `texts` is the file's `readings`.
+ */
+function scanKeys(texts: string[], names: Names): ScanResult {
+	// The source without its comments has the same length and line breaks, so an index tells
+	// whether a call is commented out.
+	const src = texts[0];
+	const uncommented = texts[texts.length - 1];
 	// The names this file binds (imports, destructures), and the translators it creates.
 	const bound = new Set<string>();
-	for (const [, local] of bindings(src)) bound.add(local);
+	for (const [, local] of bindings(texts)) bound.add(local);
 	const tNames = new Set(names.t);
 	const translators = [...names.translator].map(escapeRe).join('|');
 	const created = new RegExp(`\\b(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*(?:[\\w$]+\\s*\\.\\s*)?(?:${translators})\\s*\\(`, 'g');
@@ -137,8 +186,6 @@ function scanKeys(src: string, names: Names): ScanResult {
 		tNames.add(m[1]);
 		bound.add(m[1]);
 	}
-	// Same length and line breaks as `src`, so an index tells whether a call is commented out.
-	const uncommented = blankComments(src);
 	const lineOf = (index: number) => src.slice(0, index).split('\n').length;
 	const keys = new Set<string>();
 	const dynamic: Dynamic[] = [];
@@ -220,7 +267,8 @@ function subpathImports(root: string): Alias[] {
 function importTarget(value: unknown): string | undefined {
 	if (typeof value === 'string') return value;
 	if (!value || typeof value !== 'object') return undefined;
-	for (const condition of Object.values(value)) {
+	for (const [key, condition] of Object.entries(value)) {
+		if (key === 'types') continue;
 		const target = importTarget(condition);
 		if (target) return target;
 	}
@@ -256,12 +304,15 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		return f === localesAbs || f.startsWith(localesAbs + '/');
 	};
 
-	// Per build: each file's source and import specifiers, its resolved imports, and its scan.
-	type Source = { src: string; imports: string[] };
+	// Cached across dev updates: each file's source (its `readings`), imports and aliases, its
+	// resolved edges, and its scan. Cleared after production builds so sources aren't kept in memory.
+	type Source = { texts: string[]; imports: string[]; aliases: { t: string[]; translator: string[] } };
 	const sources = new Map<string, Source>();
 	const edges = new Map<string, string[]>();
 	const scans = new Map<string, ScanResult>();
 	const resolved = new Map<string, string | undefined>();
+	let entries = new Map<string, string[]>();
+	let reachable = new Set<string>();
 	let names: Names = { t: new Set(['t']), translator: new Set(['translator']) };
 	// Dynamic calls already reported, so a dev server reports each once, not on every rebuild.
 	const reported = new Set<string>();
@@ -275,17 +326,28 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		} catch {
 			// unreadable: no keys, no imports
 		}
+		const texts = readings(src);
 		// Static imports live in a component's scripts; `import()` can also sit in its markup.
-		const scripts = file.endsWith('.svelte')
-			? [...src.matchAll(SCRIPT_RE)].map((m) => m[1]).join('\n')
-			: src;
-		const imports: string[] = [];
-		for (const m of scripts.matchAll(IMPORT_RE)) imports.push(m[1]);
-		for (const m of scripts.matchAll(EXPORT_FROM_RE)) imports.push(m[1]);
-		for (const m of src.matchAll(DYNAMIC_IMPORT_RE)) imports.push(m[1]);
-		cached = { src, imports };
+		const component = file.endsWith('.svelte');
+		const imports = new Set<string>();
+		for (const text of texts) {
+			const scripts = component
+				? [...text.matchAll(SCRIPT_RE)].map((m) => m[1]).join('\n')
+				: text;
+			for (const m of scripts.matchAll(IMPORT_RE)) imports.add(m[1]);
+			for (const m of scripts.matchAll(EXPORT_FROM_RE)) imports.add(m[1]);
+		}
+		for (const m of src.matchAll(DYNAMIC_IMPORT_RE)) imports.add(m[1]);
+		cached = { texts, imports: [...imports], aliases: extractAliases(texts) };
 		sources.set(file, cached);
 		return cached;
+	}
+
+	/** Drop what was read of a file: its source, its resolved imports and its scan. */
+	function forget(file: string): void {
+		sources.delete(file);
+		edges.delete(file);
+		scans.delete(file);
 	}
 
 	function importsOf(file: string): string[] {
@@ -294,7 +356,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			out = [];
 			for (const spec of source(file).imports) {
 				const target = resolveImport(file, spec);
-				if (target && !REMOTE_FILE_RE.test(target)) out.push(target);
+				if (target && !REMOTE_FILE_RE.test(target) && !isLocaleFile(target)) out.push(target);
 			}
 			edges.set(file, out);
 		}
@@ -304,7 +366,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 	function scan(file: string): ScanResult {
 		let result = scans.get(file);
 		if (!result) {
-			result = scanKeys(source(file).src, names);
+			result = scanKeys(source(file).texts, names);
 			scans.set(file, result);
 		}
 		return result;
@@ -413,41 +475,58 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			.filter((name) => re.test(name))
 			.map((name) => join(dir, name));
 
-	function build(): void {
+	function scanRouteEntries(): Map<string, string[]> {
 		const routesAbs = resolve(root, routesDir);
-		sources.clear();
-		edges.clear();
-		scans.clear();
-		resolved.clear();
-		if (!existsSync(routesAbs)) {
-			manifest = { routes: {} };
-			return;
-		}
-
-		// Each route's entry files: its page files, and the layouts and error pages above it.
+		const next = new Map<string, string[]>();
+		if (!existsSync(routesAbs)) return next;
 		const pageDirs: string[] = [];
 		walkRoutes(routesAbs, pageDirs);
-		const entries = new Map<string, string[]>();
 		for (const dir of pageDirs) {
 			const files = filesIn(dir, PAGE_FILE_RE);
 			for (let cur = dir; ; cur = dirname(cur)) {
 				files.push(...filesIn(cur, LAYOUT_FILE_RE));
 				if (cur === routesAbs || cur.length < routesAbs.length) break;
 			}
-			entries.set(routeIdFromDir(dir, routesAbs), files);
+			next.set(routeIdFromDir(dir, routesAbs), files);
 		}
+		return next;
+	}
 
+	function rebuildManifest(): void {
+		if (entries.size === 0) {
+			reachable = new Set();
+			sources.clear();
+			edges.clear();
+			scans.clear();
+			manifest = { routes: {} };
+			return;
+		}
 		// The names `t` and `translator` go by anywhere the routes reach: an alias given in one
 		// file (`export const { t: translate } = createI18n(…)`) is called in others.
-		const reachable = new Set<string>();
+		const nextReachable = new Set<string>();
 		const visit = (file: string): void => {
-			if (reachable.has(file)) return;
-			reachable.add(file);
+			if (nextReachable.has(file)) return;
+			nextReachable.add(file);
 			for (const next of importsOf(file)) visit(next);
 		};
 		for (const files of entries.values()) files.forEach(visit);
-		names = { t: new Set(['t']), translator: new Set(['translator']) };
-		for (const file of reachable) addAliases(source(file).src, names);
+		reachable = nextReachable;
+		// A file no route reaches any more isn't followed for changes, so what was read of it
+		// could go stale: forget it, and read it again if it comes back.
+		for (const file of sources.keys()) {
+			if (!reachable.has(file)) forget(file);
+		}
+
+		const nextNames: Names = { t: new Set(['t']), translator: new Set(['translator']) };
+		for (const file of reachable) {
+			const { t, translator } = source(file).aliases;
+			for (const a of t) nextNames.t.add(a);
+			for (const a of translator) nextNames.translator.add(a);
+		}
+		if (!sameSet(names.t, nextNames.t) || !sameSet(names.translator, nextNames.translator)) {
+			names = nextNames;
+			scans.clear();
+		}
 
 		const routes: Record<string, string[]> = {};
 		for (const [id, files] of entries) {
@@ -468,6 +547,30 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			routes[id] = keys.has(ALL_KEYS) ? [ALL_KEYS] : [...keys].sort();
 		}
 		manifest = { routes };
+	}
+
+	function build(): void {
+		sources.clear();
+		edges.clear();
+		scans.clear();
+		resolved.clear();
+		names = { t: new Set(['t']), translator: new Set(['translator']) };
+		entries = scanRouteEntries();
+		rebuildManifest();
+		// In production builds (`buildStart` without a dev server), release the cached sources.
+		if (!server) {
+			sources.clear();
+			edges.clear();
+			scans.clear();
+			resolved.clear();
+		}
+	}
+
+	function isIgnoredWatchFile(file: string): boolean {
+		if (!/\.(svelte|ts|js|mts|mjs)$/.test(file)) return true;
+		if (isLocaleFile(file)) return true;
+		const posix = toPosix(file);
+		return posix.includes('/node_modules/') || posix.includes('/.svelte-kit/');
 	}
 
 	/** Have the server run the new manifest: SvelteKit's SSR runner reloads it, and what imports
@@ -506,10 +609,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			build();
 			const watcher = devServer.watcher;
 
-			const onChange = async (file: string) => {
-				if (!/\.(svelte|ts|js|mts|mjs)$/.test(file)) return;
-				const before = JSON.stringify(manifest);
-				build();
+			const notifyIfChanged = async (before: string) => {
 				// Only when the key sets actually changed: reloading the manifest re-runs hooks.server.ts
 				// (and the `init` hook) on the next request.
 				if (JSON.stringify(manifest) !== before) {
@@ -519,9 +619,54 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 					devServer.ws.send({ type: 'custom', event: 'svelte-i18n:manifest-changed' });
 				}
 			};
-			watcher.on('add', onChange);
+
+			const onChange = async (file: string) => {
+				if (isIgnoredWatchFile(file)) return;
+				const abs = resolve(root, file);
+				// Editing a file no route reaches (e.g. +page.server.ts, tests) cannot change the manifest.
+				if (!reachable.has(abs)) return;
+				const prevSource = sources.get(abs);
+				const prevScan = scans.get(abs);
+				forget(abs);
+				const nextSource = source(abs);
+				// Most edits touch markup/logic without changing imports, aliases, or t() keys.
+				if (
+					prevSource &&
+					prevScan &&
+					sameList(prevSource.imports, nextSource.imports) &&
+					sameList(prevSource.aliases.t, nextSource.aliases.t) &&
+					sameList(prevSource.aliases.translator, nextSource.aliases.translator)
+				) {
+					const nextScan = scan(abs);
+					if (
+						sameSet(prevScan.keys, nextScan.keys) &&
+						(prevScan.dynamic.length > 0) === (nextScan.dynamic.length > 0)
+					) {
+						if (nextScan.dynamic.length > 0) reportDynamic(abs, nextScan.dynamic);
+						return;
+					}
+				}
+				const before = JSON.stringify(manifest);
+				rebuildManifest();
+				await notifyIfChanged(before);
+			};
+
+			const onAddOrUnlink = async (file: string) => {
+				if (isIgnoredWatchFile(file)) return;
+				const abs = resolve(root, file);
+				const before = JSON.stringify(manifest);
+				sources.delete(abs);
+				scans.delete(abs);
+				edges.clear();
+				resolved.clear();
+				entries = scanRouteEntries();
+				rebuildManifest();
+				await notifyIfChanged(before);
+			};
+
+			watcher.on('add', onAddOrUnlink);
 			watcher.on('change', onChange);
-			watcher.on('unlink', onChange);
+			watcher.on('unlink', onAddOrUnlink);
 		},
 
 		transform(code, id) {

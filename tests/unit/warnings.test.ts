@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeConfig, setCurrentConfig } from '../../src/lib/config.ts';
-import { warn } from '../../src/lib/warnings.ts';
+import { clearReportedWarnings, warn, warnOnce } from '../../src/lib/warnings.ts';
 
 beforeEach(() => {
+	clearReportedWarnings();
 	vi.restoreAllMocks();
 });
 
@@ -55,5 +56,31 @@ describe('warn()', () => {
 		const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		warn('pre-init', 'still logs');
 		expect(spy).toHaveBeenCalled();
+	});
+
+	it('warnOnce does not record keys when warnings: false and strict: false', () => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'path',
+				defaultLocale: 'en',
+				warnings: false,
+				locales: { en: {} }
+			})
+		);
+		const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		warnOnce('missing-key', 'en::a', 'missing a');
+		expect(spy).not.toHaveBeenCalled();
+
+		// Re-enabling warnings still reports the key because it was never recorded while silenced.
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'path',
+				defaultLocale: 'en',
+				warnings: true,
+				locales: { en: {} }
+			})
+		);
+		warnOnce('missing-key', 'en::a', 'missing a');
+		expect(spy).toHaveBeenCalledTimes(1);
 	});
 });

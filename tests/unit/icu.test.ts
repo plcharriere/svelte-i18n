@@ -162,4 +162,22 @@ describe('formatMessage — locale codes and repeated diagnostics', () => {
 		for (let i = 0; i < 5; i++) formatMessage('en', 'Hi {name}', {}, ctx('greeting.once'));
 		expect(warn).toHaveBeenCalledTimes(1);
 	});
+
+	it('does not require params that only appear in untaken select or plural branches', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const selectMsg =
+			'{status, select, scheduled {Scheduled for {when, date, short}} other {Not scheduled}}';
+		expect(formatMessage('en', selectMsg, { status: 'draft' }, ctx('status'))).toBe(
+			'Not scheduled'
+		);
+		const pluralMsg = '{count, plural, =0 {Empty cart} other {{user} has # items}}';
+		expect(formatMessage('en', pluralMsg, { count: 0 }, ctx('cart'))).toBe('Empty cart');
+		expect(warn).not.toHaveBeenCalled();
+
+		// When the branch IS taken, a missing param inside it is still reported (and a missing date
+		// still blanks the message).
+		expect(formatMessage('en', selectMsg, { status: 'scheduled' }, ctx('status'))).toBe('');
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn.mock.calls[0][0]).toContain('when');
+	});
 });

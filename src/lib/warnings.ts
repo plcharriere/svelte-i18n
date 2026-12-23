@@ -26,6 +26,8 @@ const capped = new Set<string>();
  * it throws, and must keep throwing on every occurrence. Past the cap, one notice, then silence.
  */
 export function warnOnce(code: string, key: string, message: string): void {
+	const config = peekCurrentConfig();
+	if (config && config.warnings === false && !config.strict) return;
 	let seen = reported.get(code);
 	if (!seen) reported.set(code, (seen = new Set()));
 	if (seen.has(key) || capped.has(code)) return;

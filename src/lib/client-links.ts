@@ -3,10 +3,12 @@ import {
 	extractPathLocale,
 	isExternalRel,
 	isUnderBase,
+	localizeHref,
 	localizeLink,
 	localizePath,
 	LOCALIZED_ACTION_ATTR,
-	LOCALIZED_HREF_ATTR
+	LOCALIZED_HREF_ATTR,
+	splitHref
 } from './path-locale.ts';
 import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
@@ -57,20 +59,23 @@ export function observeLinks(
 				if ((node as Element).firstElementChild) rewriteLinks(node as Element, code, config);
 			}
 		}
+		// Discard the attribute mutations our own setAttribute/removeAttribute calls just queued.
+		observer.takeRecords();
 	});
 	// Our own setAttribute calls come back as records too; they're no-ops the second time.
 	observer.observe(root, {
 		subtree: true,
 		childList: true,
 		attributes: true,
-		attributeFilter: ['href', 'action']
+		attributeFilter: ['href', 'action', 'download', 'rel']
 	});
 	return () => observer.disconnect();
 }
 
 /**
  * Localize an anchor for the active locale (see `rewriteLink`). Anchors with `download` or
- * `rel="external"` point at files or other apps that no locale prefix serves, so they're skipped.
+ * `rel="external"` point at files or other apps that no locale prefix serves, so they're skipped
+ * (and restored to their original href if we localized them before those attributes were added).
  * @internal exported for tests
  */
 export function rewriteAnchor(
@@ -78,9 +83,31 @@ export function rewriteAnchor(
 	current: LocaleCode,
 	config: ResolvedI18nConfig
 ): void {
-	if (a.getAttribute('download') !== null) return;
-	if (isExternalRel(a.getAttribute('rel'))) return;
+	if (a.getAttribute('download') !== null || isExternalRel(a.getAttribute('rel'))) {
+		restoreLink(a, 'href', config);
+		return;
+	}
 	rewriteLink(a, 'href', current, config);
+}
+
+/** If an element was localized by us, restore its original value and drop the marker. */
+function restoreLink(
+	el: LinkElement,
+	attr: 'href' | 'action',
+	config: ResolvedI18nConfig
+): void {
+	const marker = attr === 'href' ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
+	const original = el.getAttribute(marker);
+	if (original === null) return;
+	const value = el.getAttribute(attr);
+	if (value !== null) {
+		const [path] = splitHref(value);
+		const existing = extractPathLocale(path, config).code;
+		if (localizeHref(original, existing ?? config.defaultLocale, config) === value) {
+			el.setAttribute(attr, original);
+		}
+	}
+	el.removeAttribute(marker);
 }
 
 /** Apply `localizeLink` to an element's `href` / `action`, keeping its `data-i18n-*` marker in step. */
@@ -90,12 +117,18 @@ function rewriteLink(
 	current: LocaleCode,
 	config: ResolvedI18nConfig
 ): void {
-	const value = el.getAttribute(attr);
-	if (value === null) return;
 	const marker = attr === 'href' ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
+	const value = el.getAttribute(attr);
 	const original = el.getAttribute(marker);
+	if (value === null) {
+		if (original !== null) el.removeAttribute(marker);
+		return;
+	}
 	const next = localizeLink(value, original, current, config);
-	if (!next) return;
+	if (!next) {
+		if (original !== null) el.removeAttribute(marker);
+		return;
+	}
 	if (next.value !== value) el.setAttribute(attr, next.value);
 	if (next.original === null) {
 		if (original !== null) el.removeAttribute(marker);

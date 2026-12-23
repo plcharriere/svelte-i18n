@@ -68,6 +68,18 @@ describe('<I18n /> in path mode', () => {
 		expect(attr('dynamic', 'data-i18n-href')).toBe('/contact');
 	});
 
+	it('restores and re-localizes an anchor when download or rel="external" toggles in the DOM', async () => {
+		const el = document.getElementById('static')!;
+		expect(el.getAttribute('href')).toBe('/fr/cart');
+		el.setAttribute('download', '');
+		await settle();
+		expect(el.getAttribute('href')).toBe('/cart');
+		expect(el.getAttribute('data-i18n-href')).toBeNull();
+		el.removeAttribute('download');
+		await settle();
+		expect(el.getAttribute('href')).toBe('/fr/cart');
+	});
+
 	it('follows locale switches, leaving explicit locale links alone', async () => {
 		app.reveal();
 		page.data = pageData('es');

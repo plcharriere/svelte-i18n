@@ -143,7 +143,7 @@ The default language is `en`.
 ```ts
 createI18n({
   mode: 'path',
-  locales: ['fr', 'en', 'pt', 'es'],
+  locales: { fr: {}, en: {}, pt: {}, es: {} },
   defaultLocale: 'en'
 });
 ```
@@ -182,7 +182,7 @@ Requirements for path mode:
 - The canonical public route for the default language may be the unprefixed route.
 - Router integration should support browsing the default language through `/`-based routes without requiring the `/en` prefix.
 - Unsupported language-like prefixes must produce a not found response. The library must not silently strip or remap an unknown prefix, because doing so would mask broken links and produce two URLs (`/xx/about` and `/about`) for the same content.
-- For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML, and in the DOM after a client-side switch and whenever links are rendered or updated after hydration, so that a click keeps its `data-sveltekit-*` options and hover, copy-link and preloading see the localized URL. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone.
+- For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML, and in the DOM after a client-side switch and whenever links are rendered or updated after hydration, so that a click keeps its `data-sveltekit-*` options and hover, copy-link and preloading see the localized URL. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone, as must anything written inside a `<script>`, a `<style>`, a `<textarea>` or a comment. An anchor that gains `download` or `rel="external"` after it was localized must get its original value back.
 - An unprefixed `goto('/x')` must be re-issued in the active locale. Link clicks must not be: links are already localized, so an unprefixed one is deliberate (a link to the default locale). The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves and keep their `goto()` options.
 - Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle.
 - A locale root must be built without a trailing slash (`/fr`), matching SvelteKit's default `trailingSlash`.
@@ -355,6 +355,7 @@ The library must provide a translation function named `t`.
 - Missing translation keys must produce a backend warning.
 - If a param is missing during message resolution, the library must report it and substitute a neutral value so the rest of the message still renders: `0` for number and plural arguments, the `other` branch for a select, and an empty string for plain variables. A date or time has no neutral value: a message missing one must render empty rather than show a made-up date.
 - Missing params must produce a backend warning.
+- Only the params a call actually uses count: an argument inside a `select` or `plural` branch that isn't shown must not be reported as missing, nor blank the message.
 
 ### API Examples
 
@@ -867,7 +868,7 @@ export default schema({
 });
 ```
 
-With both locales registered through the `languages` map's `load` fields, `t('cart.items', ...)` must require both params together:
+With both locales registered through the `locales` map's `load` fields, `t('cart.items', ...)` must require both params together:
 
 ```ts
 t('cart.items', { count: 2, style: 'short' }); // ✅
@@ -1016,7 +1017,7 @@ The library may ship, on each request, only the translation keys statically refe
 ### Requirements
 
 - The library must expose a Vite plugin via the `./vite` subpath export.
-- The plugin must statically scan each SvelteKit route — `+page.svelte`, its layouts and error boundaries, their universal loads, and their transitive imports — for `t()` calls at build/dev time, including member calls (`i18n.t('...')`), calls through a `translator()`, and names `t` or `translator` are given by import aliases or renamed destructuring in any scanned file. Dynamic `import()` must be followed in scripts and markup; `import.meta.glob` must count as a dynamic key. Remote function modules (`*.remote.ts`) run on the server and must not be scanned.
+- The plugin must statically scan each SvelteKit route — `+page.svelte`, its layouts and error boundaries, their universal loads, and their transitive imports — for `t()` calls at build/dev time, including member calls (`i18n.t('...')`), calls through a `translator()`, and names `t` or `translator` are given by import aliases, renamed re-exports or renamed destructuring in any scanned file. Dynamic `import()` must be followed in scripts and markup; `import.meta.glob` must count as a dynamic key. Remote function modules (`*.remote.ts`) run on the server and must not be scanned, and neither must the locale files. A comment inside an import list must not hide the import or the names it binds.
 - The plugin must produce a per-route manifest keyed by `event.route.id`, mapping each route to the set of dotted keys referenced from that route's component tree.
 - Installing the plugin must not require additional wiring in `hooks.server.ts`. The consumer's `createI18nHandle()` call with no arguments must automatically pick up the manifest.
 - Consumers must be able to override or supply their own manifest by passing `keyManifest` to `createI18nHandle()`.

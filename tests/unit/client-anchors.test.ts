@@ -102,6 +102,46 @@ describe('rewriteAnchor', () => {
 			expect(a.attrs.get('href')).toBe(href);
 		}
 	});
+
+	it('drops stale data-i18n-href when href becomes external or is removed', () => {
+		const a = anchor({ href: '/about' });
+		rewriteAnchor(a, 'fr', config);
+		expect(a.attrs.get('data-i18n-href')).toBe('/about');
+
+		a.setAttribute('href', 'https://example.com');
+		rewriteAnchor(a, 'fr', config);
+		expect(a.attrs.has('data-i18n-href')).toBe(false);
+
+		// A later explicit locale link must not inherit the old marker.
+		a.setAttribute('href', '/fr/about');
+		rewriteAnchor(a, 'en', config);
+		expect(a.attrs.get('href')).toBe('/fr/about');
+
+		// Removing href also clears the marker.
+		const b = anchor({ href: '/cart' });
+		rewriteAnchor(b, 'fr', config);
+		b.removeAttribute('href');
+		rewriteAnchor(b, 'fr', config);
+		expect(b.attrs.has('data-i18n-href')).toBe(false);
+	});
+
+	it('restores a localized anchor when download or rel="external" is added later', () => {
+		const a = anchor({ href: '/brochure.pdf' });
+		rewriteAnchor(a, 'fr', config);
+		expect(a.attrs.get('href')).toBe('/fr/brochure.pdf');
+
+		a.setAttribute('download', '');
+		rewriteAnchor(a, 'fr', config);
+		expect(a.attrs.get('href')).toBe('/brochure.pdf');
+		expect(a.attrs.has('data-i18n-href')).toBe(false);
+
+		const b = anchor({ href: '/admin' });
+		rewriteAnchor(b, 'fr', config);
+		b.setAttribute('rel', 'noopener external');
+		rewriteAnchor(b, 'fr', config);
+		expect(b.attrs.get('href')).toBe('/admin');
+		expect(b.attrs.has('data-i18n-href')).toBe(false);
+	});
 });
 
 describe('localizedNavigationTarget', () => {

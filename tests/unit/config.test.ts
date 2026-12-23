@@ -169,4 +169,15 @@ describe('normalizeConfig — locale code validity', () => {
 		expect(String(warn.mock.calls[0][0])).toMatch(/invalid-locale-code: "zh_TW".*"zh-TW"/);
 		warn.mockRestore();
 	});
+
+	it('respects warnings: false and strict: true for invalid-locale-code', async () => {
+		const { vi } = await import('vitest');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		normalizeConfig({ defaultLocale: 'en', warnings: false, locales: { en: {}, zh_TW: {} } });
+		expect(warn).not.toHaveBeenCalled();
+		expect(() =>
+			normalizeConfig({ defaultLocale: 'en', strict: true, locales: { en: {}, zh_TW: {} } })
+		).toThrow(/invalid-locale-code/);
+		warn.mockRestore();
+	});
 });

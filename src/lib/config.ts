@@ -55,13 +55,18 @@ export function normalizeConfig<L extends LocalesMap>(
 			);
 		}
 		const tag = intlLocale(code);
-		if (tag?.toLowerCase() !== code.toLowerCase() && typeof console !== 'undefined') {
-			// Not routed through warn(): the config being normalized isn't active yet, so its
-			// strict / warnings options can't apply.
-			console.warn(
+		if (tag?.toLowerCase() !== code.toLowerCase()) {
+			const message =
 				`[svelte-i18n] invalid-locale-code: "${code}" is not a BCP 47 language tag; ` +
-					(tag ? `plural, number and date rules use "${tag}".` : `formatting uses the runtime's default locale.`)
-			);
+				(tag
+					? `plural, number and date rules use "${tag}".`
+					: `formatting uses the runtime's default locale.`);
+			if (config.strict) {
+				throw new Error(message);
+			}
+			if (config.warnings !== false && typeof console !== 'undefined') {
+				console.warn(message);
+			}
 		}
 		locales[code] = {
 			code,

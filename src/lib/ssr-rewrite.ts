@@ -12,15 +12,38 @@ import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
 // --- Links -------------------------------------------------------------------------------------
 
-// An `<a>` or `<form>` start tag and its attributes. Quoted values may contain `>`. Written as
-// `plain* (quoted plain*)*` so it runs in linear time, even on an unterminated tag. Case-sensitive,
-// like the attribute patterns: Svelte emits lowercase names.
-const TAG_RE = /<(a|form)(?=[\s/>])([^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*)>/g;
-const HREF_RE = /\shref=(?:"([^"]*)"|'([^']*)')/;
-const ACTION_RE = /\saction=(?:"([^"]*)"|'([^']*)')/;
-const QUOTED_RE = /"[^"]*"|'[^']*'/g;
-const DOWNLOAD_ATTR_RE = /\sdownload(?=[\s=/]|$)/i;
-const REL_ATTR_RE = /\srel=(?:"([^"]*)"|'([^']*)')/i;
+// What one pass over the HTML stops at: an `<a>` or `<form>` start tag with its attributes, or the
+// start of something whose content isn't markup (`<script>`, `<style>`, `<textarea>`, a comment),
+// so an `<a href>` written inside one is never rewritten. Quoted attribute values may contain `>`.
+// The tag is written as `plain* (quoted plain*)*`, and non-markup content is skipped with one
+// forward search rather than matched here: both keep the pass linear, even on unterminated input.
+// A short comment with no `<` in it can't hold a tag, so it isn't stopped at: Svelte's hydration
+// markers (`<!--[-->`, `<!---->`) are everywhere in a rendered page.
+const TAG_RE =
+	/<(?:(a|form)(?=[\s/>])([^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*)>|(script|style|textarea)(?=[\s/>])|(!--)(?![^<>]{0,16}-->))/gi;
+const RAW_TEXT_END: Record<string, RegExp> = {
+	script: /<\/script(?=[\s/>])/gi,
+	style: /<\/style(?=[\s/>])/gi,
+	textarea: /<\/textarea(?=[\s/>])/gi
+};
+// One attribute: its name and, when quoted, its value. Reading them in order means text inside
+// another attribute's value (`title="see href='/x'"`) is never taken for an attribute.
+const ATTR_RE = /([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+
+/**
+ * Where the non-markup content that `tag` opens ends in `html`, or -1 when it never does (the rest
+ * of the document is then its content, as in a browser).
+ */
+function rawTextEnd(html: string, tag: RegExpExecArray, from: number): number {
+	if (tag[4] !== undefined) {
+		// `<!-->` and `<!--->` are complete comments: the closing `-->` may share the opening dashes.
+		const end = html.indexOf('-->', tag.index + 2);
+		return end === -1 ? -1 : end + 3;
+	}
+	const end = RAW_TEXT_END[tag[3].toLowerCase()];
+	end.lastIndex = from;
+	return end.exec(html) ? end.lastIndex : -1;
+}
 
 /**
  * Localize the `<a href>` and `<form action>` app paths in rendered HTML for the active
@@ -46,23 +69,57 @@ export function rewriteLinks(
 	let copied = 0;
 	TAG_RE.lastIndex = 0;
 	for (let tag = TAG_RE.exec(html); tag; tag = TAG_RE.exec(html)) {
-		const [, name, attrs] = tag;
-		const isAnchor = name === 'a';
-		const attr = (isAnchor ? HREF_RE : ACTION_RE).exec(attrs);
-		if (!attr) continue;
+		const name = tag[1];
+		if (name === undefined) {
+			const end = rawTextEnd(html, tag, TAG_RE.lastIndex);
+			if (end === -1) break;
+			TAG_RE.lastIndex = end;
+			continue;
+		}
+		const attrs = tag[2];
+		const isAnchor = name.length === 1; // `a`, not `form`
+		const attrName = isAnchor ? 'href' : 'action';
 		const marker = isAnchor ? LOCALIZED_HREF_ATTR : LOCALIZED_ACTION_ATTR;
-		if (attrs.includes(marker) || (isAnchor && isFileLink(attrs))) continue;
-		const value = attr[1] ?? attr[2];
-		const target = value.startsWith('.') ? resolveDot?.(value) : value;
+		let found: { index: number; length: number; quote: string; value: string } | undefined;
+		let skip = false;
+		let rel = false;
+		ATTR_RE.lastIndex = 0;
+		for (let a = ATTR_RE.exec(attrs); a; a = ATTR_RE.exec(attrs)) {
+			const key = a[1].toLowerCase();
+			if (key === marker || (isAnchor && key === 'download')) {
+				skip = true;
+				break;
+			}
+			// As in a browser, the first of a repeated attribute is the one that counts.
+			if (isAnchor && key === 'rel' && !rel) {
+				rel = true;
+				if (isExternalRel(a[2] ?? a[3] ?? a[4] ?? '')) {
+					skip = true;
+					break;
+				}
+			}
+			if (!found && key === attrName) {
+				const value = a[2] ?? a[3];
+				if (value !== undefined) {
+					found = {
+						index: a.index,
+						length: a[0].length,
+						quote: a[2] !== undefined ? '"' : "'",
+						value
+					};
+				}
+			}
+		}
+		if (skip || !found) continue;
+		const target = found.value.startsWith('.') ? resolveDot?.(found.value) : found.value;
 		if (!target) continue;
 		const next = localizeLink(target, null, code, config);
 		if (!next || next.original === null) continue;
-		const q = attr[1] === undefined ? "'" : '"';
-		const at = tag.index + 1 + name.length + attr.index; // where the attribute starts in `html`
+		const at = tag.index + 1 + name.length + found.index; // where the attribute starts in `html`
 		out +=
 			html.slice(copied, at) +
-			`${attr[0].charAt(0)}${isAnchor ? 'href' : 'action'}=${q}${next.value}${q} ${marker}=${q}${next.original}${q}`;
-		copied = at + attr[0].length;
+			`${attrName}=${found.quote}${next.value}${found.quote} ${marker}=${found.quote}${next.original}${found.quote}`;
+		copied = at + found.length;
 	}
 	return copied === 0 ? html : out + html.slice(copied);
 }
@@ -96,15 +153,6 @@ function dotResolver(pagePath: string): (value: string) => string | undefined {
 		}
 		return dir + rest;
 	};
-}
-
-function isFileLink(attrs: string): boolean {
-	if (attrs.includes('download') && DOWNLOAD_ATTR_RE.test(attrs.replace(QUOTED_RE, '""'))) {
-		return true;
-	}
-	if (!attrs.includes('external')) return false;
-	const rel = REL_ATTR_RE.exec(attrs);
-	return isExternalRel(rel ? (rel[1] ?? rel[2]) : null);
 }
 
 // --- Redirects ---------------------------------------------------------------------------------

@@ -753,9 +753,118 @@ describe('svelteI18n plugin — calls and imports it used to miss', () => {
 		expect(performance.now() - start).toBeLessThan(1000);
 		expect(routes['/r7']).toHaveLength(201);
 	});
+
+	it('does not crawl or scan locale files referenced by load: () => import(...)', () => {
+		file('src/locales/en.ts', `export default { docs: "Example: t('admin.secret') or i18n.t(dyn)" };`);
+		file(
+			'src/i18n.ts',
+			`export const { t } = createI18n({ locales: { en: { load: () => import('./locales/en') } } });`
+		);
+		file(
+			'src/routes/+page.svelte',
+			`<script>import { t } from '../i18n';</script><p>{t('home.title')}</p>`
+		);
+		const { routes, warnings } = scan();
+		expect(routes['/']).toEqual(['home.title']);
+		expect(warnings).toEqual([]);
+	});
+
+	it('follows aliases re-exported through a barrel (`export { t as tr }`)', () => {
+		file('src/lib/i18n.ts', `export const t = (k: string) => k;`);
+		file('src/lib/barrel.ts', `export { t as tr } from './i18n';`);
+		file(
+			'src/routes/+page.svelte',
+			`<script>import { tr } from '#lib/barrel';</script><p>{tr('cart.title')}</p>`
+		);
+		expect(scan().routes['/']).toEqual(['cart.title']);
+	});
+
+	it('skips the `types` condition in package.json subpath imports', () => {
+		file(
+			'package.json',
+			JSON.stringify({
+				imports: {
+					'#utils': { types: './src/utils.d.ts', default: './src/utils.ts' }
+				}
+			})
+		);
+		file('src/utils.d.ts', 'export declare function label(): string;');
+		file('src/utils.ts', `import { t } from './i18n'; export const label = () => t('util.label');`);
+		file('src/i18n.ts', 'export const t = (k: string) => k;');
+		file(
+			'src/routes/+page.svelte',
+			`<script>import { label } from '#utils';</script><p>{label()}</p>`
+		);
+		expect(scan().routes['/']).toEqual(['util.label']);
+	});
+});
+
+describe('svelteI18n plugin — comments inside import lists', () => {
+	it('follows an import whose braces hold a comment with an apostrophe or a semicolon', () => {
+		file(
+			'src/routes/+page.svelte',
+			[
+				'<script>',
+				'import {',
+				"\tCard, // don't remove; used below",
+				'\tButton /* it\'s here */',
+				"} from './ui';",
+				'</script>'
+			].join('\n')
+		);
+		file('src/routes/ui.ts', "export const Card = () => t('card.title');");
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect(getManifest(plugin).routes['/']).toEqual(['card.title']);
+	});
+
+	it('still sees a dynamic key when the import of `t` sits under a comment', () => {
+		file(
+			'src/routes/+page.svelte',
+			[
+				'<script>',
+				'import {',
+				'\t// the translator',
+				'\tt',
+				"} from '../i18n';",
+				'let { key } = $props();',
+				'</script>',
+				'<p>{t(key)}</p>'
+			].join('\n')
+		);
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect(getManifest(plugin).routes['/']).toEqual(['*']);
+	});
 });
 
 describe('svelteI18n plugin — dev manifest updates', () => {
+	it('re-reads a file that was edited while no route imported it', async () => {
+		file('src/routes/+page.svelte', "<script>import './u';</script>{t('page.key')}");
+		file('src/routes/u.ts', "export const a = () => t('u.old');");
+		const plugin = svelteI18n();
+		(plugin.configResolved as (cfg: { root: string }) => void)({ root });
+		const handlers: Record<string, (f: string) => Promise<void>> = {};
+		(plugin.configureServer as (s: unknown) => void)({
+			watcher: { on: (ev: string, fn: (f: string) => Promise<void>) => (handlers[ev] = fn) },
+			ws: { send: () => {} },
+			environments: { ssr: { moduleGraph: { getModuleById: () => undefined }, reloadModule: async () => {} } }
+		});
+		const page = join(root, 'src/routes/+page.svelte');
+		expect(getManifest(plugin).routes['/']).toEqual(['page.key', 'u.old']);
+
+		file('src/routes/+page.svelte', "<script></script>{t('page.key')}");
+		await handlers.change(page);
+		expect(getManifest(plugin).routes['/']).toEqual(['page.key']);
+
+		file('src/routes/u.ts', "export const a = () => t('u.new');");
+		await handlers.change(join(root, 'src/routes/u.ts'));
+
+		file('src/routes/+page.svelte', "<script>import './u';</script>{t('page.key')}");
+		await handlers.change(page);
+		expect(getManifest(plugin).routes['/']).toEqual(['page.key', 'u.new']);
+	});
+
 	it('reloads the manifest on the server and tells the browser when a route starts using a key', async () => {
 		file('src/routes/+page.svelte', "<script>t('a');</script>");
 		const plugin = svelteI18n();
@@ -784,5 +893,15 @@ describe('svelteI18n plugin — dev manifest updates', () => {
 		expect(reloaded).toEqual([manifestId]);
 		expect(sent).toEqual([{ type: 'custom', event: 'svelte-i18n:manifest-changed' }]);
 		expect(getManifest(plugin).routes['/']).toEqual(['a', 'b']);
+
+		// Adding a new route or a new alias updates the manifest incrementally; locale edits are ignored.
+		file('src/routes/new/+page.svelte', "<script>t('new.title');</script>");
+		await handlers.add(join(root, 'src/routes/new/+page.svelte'));
+		expect(getManifest(plugin).routes['/new']).toEqual(['new.title']);
+
+		file('src/locales/en.ts', "export default { a: 'edited' };");
+		const reloadsBeforeLocaleEdit = reloaded.length;
+		await handlers.change(join(root, 'src/locales/en.ts'));
+		expect(reloaded.length).toBe(reloadsBeforeLocaleEdit);
 	});
 });

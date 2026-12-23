@@ -6,6 +6,7 @@ import { setLoadingLocale } from './loading.svelte.ts';
 import {
 	extractPathLocale,
 	hasTrailingSlash,
+	isUnderBase,
 	localizePath,
 	prefixPath,
 	splitHref
@@ -59,8 +60,9 @@ export function localizeHref(href: string, locale?: LocaleCode): string {
 		return href;
 	}
 	if (href.charCodeAt(0) !== 47 || href.charCodeAt(1) === 47) return href; // '/', not '//'
+	const [path, suffix] = splitHref(href);
+	if (config.base && !isUnderBase(path, config.base)) return href;
 	if (config.mode === 'path') {
-		const [path, suffix] = splitHref(href);
 		const { rest } = extractPathLocale(path, config);
 		const named = code === config.defaultLocale && code !== active && config.defaultLocalePath !== '404';
 		return (named ? prefixPath(rest, code, config) : localizePath(rest, code, config)) + suffix;
