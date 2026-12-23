@@ -1,0 +1,11 @@
+{
+	"name": "svelte-i18n-e2e",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@plcharriere/svelte-i18n": "*"
+	},
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	}
+}

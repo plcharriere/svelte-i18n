@@ -13,5 +13,5 @@
 		"moduleResolution": "bundler"
 	},
 	"include": ["src", "tests", "*.ts"],
-	"exclude": ["src/service-worker"]
+	"exclude": ["src/service-worker", "tests/e2e/app", "tests/e2e/.apps"]
 }

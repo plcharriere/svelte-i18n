@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # A new version of SvelteKit, Svelte or Vite can break the library without any change here.
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Locked versions
+            node: 22
+          - name: Latest SvelteKit, Svelte and Vite
+            node: 26
+            latest: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Update to the latest versions
+        if: matrix.latest
+        run: pnpm update --latest svelte vite @sveltejs/kit @sveltejs/vite-plugin-svelte
+
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm run package
+      - name: Build the demo
+        run: pnpm build
+
+      - run: pnpm exec playwright install --with-deps --only-shell chromium firefox webkit
+      - run: pnpm test:e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-${{ matrix.latest && 'latest' || 'locked' }}
+          path: test-results
+          if-no-files-found: ignore
