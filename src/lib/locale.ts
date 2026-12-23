@@ -124,9 +124,11 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 		const token = ++switchToken;
 		setLoadingLocale(code);
 		try {
+			// The same cookie the handle sets, with the `Secure` SvelteKit adds to it over https.
+			const secure = window.location.protocol === 'https:' ? '; Secure' : '';
 			document.cookie = `${config.cookieName}=${encodeURIComponent(
 				code
-			)}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
+			)}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax${secure}`;
 			// The active locale changes when the invalidated page data lands, together with its
 			// dictionaries. Switching earlier would render every t() against a missing dictionary
 			// (fallback text, warnings, or a throw in strict mode) until then.

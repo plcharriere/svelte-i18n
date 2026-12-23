@@ -172,6 +172,20 @@ describe('normalizeConfig — options checked at setup', () => {
 			expect(() => normalizeConfig({ locales, seo: { origin } }), origin).toThrow(/seo\.origin/);
 		}
 	});
+	it('domains must be hosts, as a URL has them', () => {
+		const setup = (...domains: string[]) =>
+			normalizeConfig({ mode: 'domain', locales: { en: { domains }, 'en-GB': { parent: 'en' } } });
+		for (const domain of ['https://example.fr', 'example.es/', 'example.fr/fr', '//example.fr', '*.example.com', 'a b.fr', 'me@example.fr', 'example.fr?x', 'example.fr:x', '']) {
+			expect(() => setup('example.com', domain), domain).toThrow(/Locale "en" has domain .*"example\.com"/s);
+		}
+		// Compared with a request's host, which is lowercase, in punycode, and without a default port.
+		const { locales } = setup('Example.com:443', 'example.org:80', 'exämple.fr', 'fr.localhost:5173', '[::1]:3000');
+		const hosts = ['example.com', 'example.org', 'xn--exmple-cua.fr', 'fr.localhost:5173', '[::1]:3000'];
+		expect(locales.en.domains).toEqual(hosts);
+		expect(locales['en-GB'].domains).toEqual(hosts);
+		// Only domain mode uses them.
+		expect(() => normalizeConfig({ locales: { en: { domains: ['https://x'] } } })).not.toThrow();
+	});
 	it('timeZone must be one Intl knows', () => {
 		expect(normalizeConfig({ locales, timeZone: 'Europe/Paris' }).timeZone).toBe('Europe/Paris');
 		expect(() => normalizeConfig({ locales, timeZone: 'Paris' })).toThrow(/timeZone "Paris"/);

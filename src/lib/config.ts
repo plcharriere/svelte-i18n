@@ -38,6 +38,8 @@ export function normalizeConfig<L extends LocalesMap>(
 	const defaultLocale =
 		config.defaultLocale ?? DEFAULT_LOCALE_FALLBACK;
 
+	const mode = config.mode ?? 'path';
+
 	if (!Object.hasOwn(config.locales, defaultLocale)) {
 		throw new Error(
 			`[svelte-i18n] defaultLocale "${defaultLocale}" is not declared in locales.`
@@ -79,15 +81,15 @@ export function normalizeConfig<L extends LocalesMap>(
 				inheritField<boolean>(code, 'rtl', config.locales) ??
 				false,
 			parent: def.parent,
-			domains:
+			domains: (
 				def.domains ??
 				inheritField<string[]>(code, 'domains', config.locales) ??
 				[]
+			).map((domain) => (mode === 'domain' ? checkDomain(domain, code) : domain))
 		};
 		if (def.load) loaders[code] = def.load;
 	}
 
-	const mode = config.mode ?? 'path';
 	const seo = typeof config.seo === 'object' ? config.seo : {};
 	const defaultLocalePath = config.defaultLocalePath ?? 'redirect';
 
@@ -110,6 +112,19 @@ export function normalizeConfig<L extends LocalesMap>(
 		warnings: config.warnings ?? true,
 		base: APP_BASE
 	};
+}
+
+/** A configured domain as a request's `URL.host` has it: lowercase, in punycode, and without a
+ *  default port. Anything but a host (`https://example.fr`, `example.fr/`) would never match one. */
+function checkDomain(domain: string, code: LocaleCode): string {
+	const url = !/[/\\?#@*\s]/.test(domain) && URL.canParse(`http://${domain}`) && new URL(`http://${domain}`);
+	if (!url) {
+		throw new Error(
+			`[svelte-i18n] Locale "${code}" has domain "${domain}". A domain is a host, with its port if ` +
+				`it isn't the default one: "example.com", "localhost:5173".`
+		);
+	}
+	return url.host.replace(/:443$/, '');
 }
 
 function checkOrigin(origin: string): string {

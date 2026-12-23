@@ -188,6 +188,22 @@ describe('setLocale() — scroll position and focus', () => {
 	});
 });
 
+describe('setLocale() — the cookie', () => {
+	it("keeps the Secure flag SvelteKit gives the server's cookie on https, and only there", async () => {
+		setCurrentConfig(normalizeConfig({ mode: 'cookie', defaultLocale: 'en', locales: { en: {}, fr: {} } }));
+		for (const [href, secure] of [['https://x.test/a', true], ['http://localhost/a', false]] as const) {
+			const doc = { cookie: '' };
+			const { protocol } = new URL(href);
+			vi.stubGlobal('window', { location: { href, protocol } });
+			vi.stubGlobal('document', doc);
+			await setLocale('fr');
+			expect(doc.cookie).toMatch(/^locale=fr; path=\/; max-age=31536000; SameSite=Lax/);
+			expect(doc.cookie.endsWith('; Secure'), href).toBe(secure);
+			vi.unstubAllGlobals();
+		}
+	});
+});
+
 describe('setLocale() — domain mode', () => {
 	function setup(host: string) {
 		setCurrentConfig(

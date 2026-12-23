@@ -196,7 +196,7 @@ describe('domain ownership with inherited domains', () => {
 	});
 
 	it('domainForLocale returns only domains that resolve back to the locale', () => {
-		expect(domainForLocale('en', cfg)).toBe('Example.com');
+		expect(domainForLocale('en', cfg)).toBe('example.com');
 		expect(domainForLocale('en-GB', cfg)).toBeUndefined();
 		expect(domainForLocale('fr-CA', cfg)).toBe('example.ca');
 	});
