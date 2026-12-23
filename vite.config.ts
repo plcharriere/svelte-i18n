@@ -5,7 +5,8 @@ import { svelteI18n } from './src/lib/plugin.ts';
 
 export default defineConfig({
 	plugins: [
-		svelteI18n(),
+		// `LOCALE_ASSETS=1 pnpm build` puts the demo's texts in static files.
+		svelteI18n({ localeAssets: !!process.env.LOCALE_ASSETS }),
 		sveltekit({
 			adapter: adapter(),
 			// `BASE_PATH=/app pnpm dev` serves the demo under a base path.

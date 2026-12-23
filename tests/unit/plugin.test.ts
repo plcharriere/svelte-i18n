@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
@@ -1019,7 +1019,7 @@ describe('svelteI18n plugin — locale files in the browser build', () => {
 		setup(plugin);
 		const client = resolveWith(plugin, 'client');
 		const stub = await client('./locales/fr.ts', 'dynamic-import');
-		expect((plugin.load as (id: string) => unknown)(stub!)).toMatch(/^throw new Error\(.*clientLocales: true/);
+		expect(await (plugin.load as (id: string) => unknown)(stub!)).toMatch(/^throw new Error\(.*clientLocales: true/);
 		expect(await client('./Lazy.svelte', 'dynamic-import')).toBeUndefined();
 		expect(await client('./locales/fr.ts', 'import-statement')).toBeUndefined();
 		expect(await resolveWith(plugin, 'ssr')('./locales/fr.ts', 'dynamic-import')).toBeUndefined();
@@ -1064,6 +1064,131 @@ describe('svelteI18n plugin — locale files in the browser build', () => {
 		const flag = (plugin: Plugin) => (plugin.config as () => unknown)();
 		expect(flag(keep)).toEqual({ define: { __SVELTE_I18N_CLIENT_LOCALES__: 'true' } });
 		expect(flag(svelteI18n())).toEqual({ define: { __SVELTE_I18N_CLIENT_LOCALES__: 'false' } });
+	});
+});
+
+describe('svelteI18n plugin — localeAssets', () => {
+	const CONFIG = "export const { t } = createI18n({ locales: { fr: { load: () => import('./locales/fr') } } });";
+
+	function setupAssets(config: Record<string, unknown> = {}) {
+		file('src/i18n.ts', CONFIG);
+		const warnings: string[] = [];
+		const plugin = svelteI18n({ localeAssets: true });
+		(plugin.configResolved as (cfg: unknown) => void)({
+			root,
+			cacheDir: join(root, 'cache'),
+			logger: { warn: (m: string) => warnings.push(m) },
+			...config
+		});
+		const watched: string[] = [];
+		const resolveId = (path: string, environment = 'ssr', kind = 'dynamic-import', importer = 'src/i18n.ts') =>
+			(plugin.resolveId as unknown as { handler: Function }).handler.call(
+				{
+					environment: { name: environment },
+					resolve: async () => ({ id: join(root, path) })
+				},
+				path,
+				join(root, importer),
+				{ kind }
+			) as Promise<string | undefined>;
+		/** The module that replaces a locale file, and the JSON it reads. */
+		const build = async (path: string) => {
+			const id = await resolveId(path);
+			const code = (await (plugin.load as Function).call(
+				{ addWatchFile: (f: string) => watched.push(f) },
+				id
+			)) as string;
+			const asset = JSON.parse(code.match(/import url from (".*");/)![1]).replace('?url&no-inline', '') as string;
+			return { id: id!, code, asset, texts: JSON.parse(readFileSync(asset, 'utf8')) };
+		};
+		return { plugin, resolveId, build, watched, warnings };
+	}
+
+	it('replaces a locale file of the server build by a function reading its texts', async () => {
+		file(
+			'src/locales/fr.ts',
+			"import { schema, typed } from '@plcharriere/svelte-i18n';\n" +
+				"export default schema({ nav: { home: 'Accueil' }, n: typed<{ n: number }>('{n} été') });"
+		);
+		const { build } = setupAssets();
+		const { code, asset, texts, id } = await build('src/locales/fr.ts');
+		expect(texts).toEqual({ nav: { home: 'Accueil' }, n: '{n} été' });
+		expect(asset).toMatch(/\/fr\.json$/);
+		expect(code).toContain("import { read } from '$app/server';");
+		expect(code).toContain('export default () => read(url).json();');
+		expect(code).not.toContain('Accueil');
+		// Vite goes by the extension to tell what a module is.
+		expect(id).toMatch(/\.js$/);
+	});
+
+	it('takes JSON files, named exports and folders, each with its own asset', async () => {
+		file('src/locales/pt.json', '{"hi":"Olá"}');
+		file('src/locales/es/index.ts', "export default { hi: 'Hola' };");
+		file('src/locales/es.ts', "export const hi = 'Hola!';");
+		const { build } = setupAssets();
+		const [pt, folder, single] = [
+			await build('src/locales/pt.json'),
+			await build('src/locales/es/index.ts'),
+			await build('src/locales/es.ts')
+		];
+		expect(pt.id).toMatch(/\.js$/);
+		expect([pt.texts, folder.texts, single.texts]).toEqual([{ hi: 'Olá' }, { hi: 'Hola' }, { hi: 'Hola!' }]);
+		expect(folder.asset).toMatch(/\/es\.json$/);
+		expect(single.asset).toMatch(/\/es\.json$/);
+		expect(folder.asset).not.toBe(single.asset);
+	});
+
+	it("gives locale files the app's imports, constants and variables", async () => {
+		file('src/lib/brand.ts', "import more from './more.json'; export const brand: string = 'Acme' + more.suffix;");
+		file('src/lib/more.json', '{"suffix":" SA"}');
+		file('src/shared.ts', "export const legal = 'Mentions';");
+		file(
+			'src/locales/fr.ts',
+			"import { brand } from '#lib/brand.js';\nimport { legal } from '../shared';\n" +
+				'declare const __YEAR__: string;\n' +
+				'export default { a: brand, b: legal, c: __YEAR__, d: import.meta.env.VITE_CITY, e: String(import.meta.env.PROD) };'
+		);
+		const { build, watched } = setupAssets({
+			mode: 'production',
+			define: { __YEAR__: '"2031"' },
+			env: { VITE_CITY: 'Paris "20e"', PROD: true }
+		});
+		const { texts } = await build('src/locales/fr.ts');
+		expect(texts).toEqual({ a: 'Acme SA', b: 'Mentions', c: '2031', d: 'Paris "20e"', e: 'true' });
+		expect(watched.map((f) => f.slice(f.lastIndexOf('/src/')))).toEqual(
+			expect.arrayContaining(['/src/locales/fr.ts', '/src/lib/brand.ts', '/src/lib/more.json', '/src/shared.ts'])
+		);
+	});
+
+	it("names the file it can't run", async () => {
+		file('src/locales/fr.ts', "import { base } from '$app/paths'; export default { hi: base };");
+		const { build } = setupAssets();
+		await expect(build('src/locales/fr.ts')).rejects.toThrow(
+			/`localeAssets` couldn't run src\/locales\/fr\.ts .*\$app\/paths/s
+		);
+	});
+
+	it('leaves the rest alone: the browser build, other imports, the dev server', async () => {
+		file('src/locales/fr.ts', 'export default {};');
+		file('src/routes/+page.svelte', "<script>import('../locales/fr');</script>");
+		const { plugin, resolveId } = setupAssets();
+		const NO_LOCALE = await resolveId('src/locales/fr.ts', 'client');
+		expect(await (plugin.load as Function)(NO_LOCALE)).toMatch(/^throw new Error/);
+		expect(await resolveId('src/locales/fr.ts', 'ssr', 'import-statement')).toBeUndefined();
+		expect(await resolveId('src/locales/fr.ts', 'ssr', 'dynamic-import', 'src/routes/+page.svelte')).toBeUndefined();
+		expect(await resolveId('src/Lazy.svelte')).toBeUndefined();
+		(plugin.configureServer as Function)({ watcher: { on() {} }, ws: { send() {} } });
+		expect(await resolveId('src/locales/fr.ts')).toBeUndefined();
+	});
+
+	it('says so when it found no locale file', async () => {
+		file('src/locales/fr.ts', 'export default {};');
+		for (const found of [true, false]) {
+			const { plugin, resolveId, warnings } = setupAssets();
+			if (found) await resolveId('src/locales/fr.ts');
+			(plugin.buildEnd as Function).call({ environment: { name: 'ssr' } });
+			expect(warnings.filter((w) => w.includes('`localeAssets` found no locale file'))).toHaveLength(found ? 0 : 1);
+		}
 	});
 });
 

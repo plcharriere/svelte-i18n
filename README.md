@@ -227,7 +227,7 @@ The locale helpers (`setLocale` and friends) are re-exported standalone from `@p
 
 Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest? })`, and `getI18nPageData(event)` for the root `+layout.server.ts` load.
 
-Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n({ routesDir?, localesDir?, aliases?, clientLocales? })` — see [Per-route scoping](#per-route-scoping).
+Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n({ routesDir?, localesDir?, aliases?, clientLocales?, localeAssets? })` — see [Per-route scoping](#per-route-scoping) and [Texts in static files](#texts-in-static-files).
 
 ## Routing modes
 
@@ -331,6 +331,24 @@ If your folders differ from SvelteKit's `src/routes` and from `src/locales`, pas
 **What you get:** `/cart` only ships `cart.*`, `nav.*`, `common.*`, `profile.*`, plus the root layout's `home.tagline`. Zero bytes from `admin`, the rest of `home`, `seo`, etc.
 
 **The rest isn't public either.** The `load: () => import('./locales/fr')` of your config would make each full locale file a public file of the browser build. The plugin leaves out those imported by the file that calls `createI18n()`, so a text no page uses can't be fetched; a build warning tells if it found none. If browser code calls `loadDictionary()` or `loadChain()`, which fail without them, keep them with `svelteI18n({ clientLocales: true })`. Without the plugin, every text is public.
+
+### Texts in static files
+
+The server build holds every locale file, each loaded the first time its locale is needed. With `localeAssets`, their texts become JSON files among the app's static files instead, and the server reads them from there:
+
+```ts
+svelteI18n({ localeAssets: true })
+```
+
+Your config and your types don't change, and pages get the same texts. It's for translations too large for a platform's limit on server code, which few apps reach: a Cloudflare Worker can weigh [64 MiB](https://developers.cloudflare.com/workers/platform/limits/#worker-size), room for over a million short texts.
+
+- **The full locale files become public**, unused texts included. Their URLs hold a hash and appear in no page, but whoever has one can read the file.
+- Each server instance reads a locale once, on the first request that needs it. The texts still ship with the app: changing one means deploying again.
+- Locale files run during the build. They can import your own files and npm packages, and use `import.meta.env` and Vite's `define`, but not SvelteKit's modules (`$app/…`, `$env/…`) nor files another Vite plugin handles (YAML…): the build stops and names the file.
+- On Cloudflare, static files can only be read while answering a request, so don't call `loadDictionary()` or `loadChain()` in the `init` hook: every page would fail.
+- The adapter must support SvelteKit's [`read()`](https://svelte.dev/docs/kit/$app-server#read). In development, nothing changes.
+
+### What each page ships
 
 **Unmatched URLs** (404) ship what the root layout and root `+error.svelte` use. A route that needs every key, and any route without the plugin, gets each key once: a complete `fr` ships no English.
 

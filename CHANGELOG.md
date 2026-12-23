@@ -22,6 +22,7 @@ Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay o
 - `getI18nPageData(event)` for the root layout load.
 - `paths.base` support, and links and redirects built with SvelteKit's `resolve()`.
 - `detectLocale`, in cookie mode: first visits use the browser's language (`Accept-Language`).
+- `svelteI18n({ localeAssets: true })`: the texts ship as static files instead of server code, for very large translations.
 - `timeZone`, so that dates don't change when a page hydrates.
 - `seo: { origin, keepParams }`.
 - `warnings: false`, to silence diagnostics.

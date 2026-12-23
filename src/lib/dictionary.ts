@@ -30,8 +30,11 @@ export type MessageEntry = {
 /** Per active locale: its fallback chain and the messages looked up so far. */
 type LocaleView = { chain: LocaleCode[]; entries: Map<string, MessageEntry> };
 
+/** What a locale module holds with the plugin's `localeAssets`: not its texts, but how to read them. */
+type AssetReader = () => Promise<Dictionary>;
+
 const cache: Map<LocaleCode, Dictionary> = new Map();
-const pending: Map<LocaleCode, Promise<Dictionary>> = new Map();
+const pending: Map<LocaleCode, Promise<Dictionary | AssetReader>> = new Map();
 
 // Views are filled lazily, one key at a time, so swapping a dictionary (every client navigation
 // primes the route's pruned dictionaries) costs nothing until keys are looked up again. They hold
@@ -56,7 +59,7 @@ export async function loadDictionary(
 	const existing = cache.get(code);
 	if (existing) return existing;
 	const inFlight = pending.get(code);
-	if (inFlight) return inFlight;
+	if (inFlight) return readTexts(code, inFlight);
 	const loader = Object.hasOwn(config.loaders, code) ? config.loaders[code] : undefined;
 	if (!loader) {
 		// A variant with no translations of its own (`'en-GB': { parent: 'en' }`, kept for its
@@ -80,20 +83,38 @@ export async function loadDictionary(
 	}
 	const promise = (async () => {
 		const mod = await loader();
-		const dict =
+		const texts =
 			mod && typeof mod === 'object' && 'default' in mod
-				? (mod as { default: Dictionary }).default
+				? (mod as { default: Dictionary | AssetReader }).default
 				: (mod as Dictionary);
-		cache.set(code, dict);
-		views.clear();
-		return dict;
+		if (typeof texts !== 'function') primeDictionary(code, texts);
+		return texts;
 	})();
 	pending.set(code, promise);
 	try {
-		return await promise;
+		return await readTexts(code, promise);
 	} finally {
 		pending.delete(code);
 	}
+}
+
+/**
+ * The texts of a locale module, once imported. Concurrent requests share the import, but each reads
+ * a static asset itself until one has cached it: Cloudflare drops the I/O of a request that ends,
+ * and any other request waiting for it would fail.
+ */
+async function readTexts(
+	code: LocaleCode,
+	module: Promise<Dictionary | AssetReader>
+): Promise<Dictionary> {
+	const texts = await module;
+	if (typeof texts !== 'function') return texts;
+	const read = await texts();
+	// The first one read is kept: what's derived from a dictionary is reused while it's the same object.
+	const cached = cache.get(code);
+	if (cached) return cached;
+	primeDictionary(code, read);
+	return read;
 }
 
 export async function loadChain(

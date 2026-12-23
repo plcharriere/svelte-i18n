@@ -122,6 +122,65 @@ describe('loadDictionary — error paths', () => {
 	});
 });
 
+// With the plugin's `localeAssets`, a locale module holds a function that reads its texts.
+describe('loadDictionary — texts in a static asset', () => {
+	const withReader = (read: () => Promise<unknown>) => {
+		const load = vi.fn(async () => ({ default: read }));
+		const config = normalizeConfig({
+			mode: 'path',
+			defaultLocale: 'en',
+			locales: { en: { load: load as never } }
+		});
+		return { config, load };
+	};
+
+	it('reads them once, then keeps them', async () => {
+		const read = vi.fn(async () => ({ a: 'A' }));
+		const { config } = withReader(read);
+		expect(await loadDictionary('en', config)).toEqual({ a: 'A' });
+		expect(getCachedDictionary('en')).toEqual({ a: 'A' });
+		await loadDictionary('en', config);
+		expect(read).toHaveBeenCalledTimes(1);
+	});
+
+	it("doesn't make a request wait for another one's read, which may never end", async () => {
+		// Cloudflare drops the I/O of a request that ends: what it was reading never arrives.
+		const read = vi
+			.fn<() => Promise<unknown>>()
+			.mockImplementationOnce(() => new Promise(() => {}))
+			.mockImplementation(async () => ({ a: 'A' }));
+		const { config } = withReader(read);
+		void loadDictionary('en', config);
+		expect(await loadDictionary('en', config)).toEqual({ a: 'A' });
+		expect(await loadDictionary('en', config)).toEqual({ a: 'A' });
+		expect(read).toHaveBeenCalledTimes(2);
+	});
+
+	it('gives concurrent requests the same object, whichever read ends first', async () => {
+		const ends: Array<(texts: unknown) => void> = [];
+		const { config, load } = withReader(() => new Promise((end) => ends.push(end)));
+		const both = Promise.all([loadDictionary('en', config), loadDictionary('en', config)]);
+		await vi.waitFor(() => expect(ends).toHaveLength(2));
+		ends[1]({ a: 'A' });
+		ends[0]({ a: 'A' });
+		const [first, second] = await both;
+		expect(first).toBe(second);
+		expect(getCachedDictionary('en')).toBe(first);
+		expect(load).toHaveBeenCalledTimes(1);
+	});
+
+	it('tries again after a failed read', async () => {
+		const read = vi
+			.fn<() => Promise<unknown>>()
+			.mockRejectedValueOnce(new Error('asset unavailable'))
+			.mockResolvedValue({ a: 'A' });
+		const { config } = withReader(read);
+		await expect(loadDictionary('en', config)).rejects.toThrow('asset unavailable');
+		expect(getCachedDictionary('en')).toBeUndefined();
+		expect(await loadDictionary('en', config)).toEqual({ a: 'A' });
+	});
+});
+
 describe('loadChain', () => {
 	it('loads every locale in the fallback chain in parallel', async () => {
 		const loaders = {
