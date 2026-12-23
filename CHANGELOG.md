@@ -1,0 +1,48 @@
+# Changelog
+
+## 0.3.0
+
+Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay on 0.2.9.
+
+### Upgrading from 0.2.9
+
+- **Use the `goto` that `createI18n()` returns** instead of the one from `$app/navigation`. In path mode it stays in the active locale and keeps its options and its promise. SvelteKit's own `goto('/x')` is still caught, but late: its options are lost, and during another navigation it lands in the default locale.
+- **The Vite plugin keeps the full locale files out of the browser build.** Browser code that calls `loadDictionary()` or `loadChain()` needs `svelteI18n({ clientLocales: true })`.
+- **More routes may ship every key.** A `t` the scanner can't follow (`keys.map(t)`, `<Child {t} />`, an `import()` whose module isn't a plain string) used to lose its keys silently. Its routes now ship everything, and the build says where.
+- `setLocale()` keeps the scroll position and focus.
+- A `parent` that isn't in `locales` throws at setup, and so does an invalid locale code (`zh_TW`) with `strict: true`.
+- In cookie mode, pages are sent with `Vary: Cookie`.
+- In the browser, `getCachedDictionary()` no longer returns the current page's dictionaries.
+- The setup of `+layout.server.ts` got shorter: `export const load = (event) => ({ i18n: getI18nPageData(event) });`. The previous one still works.
+
+### Added
+
+- `goto(url, options?)` and `localizeHref(href, locale?)`.
+- `translator(data)`: a `t()` for universal loads (`+page.ts`, `+layout.ts`).
+- `getI18nPageData(event)` for the root layout load.
+- `paths.base` support, and links and redirects built with SvelteKit's `resolve()`.
+- `timeZone`, so that dates don't change when a page hydrates.
+- `seo: { origin, keepParams }`.
+- `warnings: false`, to silence diagnostics.
+- Development advice for an apostrophe that disables a placeholder (`d'{count}`), a late `goto`, and prerendering without `paths.origin`.
+- Remote functions run in the locale of the page that calls them.
+
+### Fixed
+
+- **Locale lost** on redirects from enhanced forms and data requests, on `redirect(303, resolve('/x'))`, on redirects thrown by a later handle, and on links to another locale built with `resolve()`.
+- **Links** rendered or updated after hydration weren't localized. An `href` set later to another locale's URL was sent back to the active one.
+- **Empty translations** after a client navigation with Svelte's async mode.
+- **Scanner:** keys lost through aliases, barrels, `#` imports, comments in import lists, ternaries, optional calls and more.
+- **Prerendering** in cookie mode crashed.
+- **Messages:** a parameter used only in a branch that isn't shown was reported as missing. A missing or `null` date showed 1970. Inherited messages now format with the variant's own rules.
+- **SEO URLs** carried the `#hash`, and the request's port in domain mode. `hreflang` and `<html lang>` are always valid language tags.
+- **HTML rewrite:** text inside other attributes, scripts and comments was rewritten. It now agrees with browsers' own parsing.
+- **Development:** locale edits and new keys show up without a restart, and scoping also applies when the library is installed from npm and an adapter pre-bundles server dependencies.
+
+### Performance and memory
+
+- An unfinished or misspelt key no longer slows down type checking: 17.9 s to 0.7 s with 10 locales and 200 typed messages.
+- Each key ships once: a complete locale no longer comes with the whole default one. Pages for unmatched URLs ship only what they use.
+- The link rewrite is linear on any input. Hostile markup in a `{@html}` could hold the server for seconds.
+- Compiled messages take 60% less memory. The pruned dictionaries a server keeps are bounded.
+- In development, saving a file scans that file instead of the whole app.
