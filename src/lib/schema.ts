@@ -1,8 +1,10 @@
+import { DEV } from 'esm-env';
+import { QUOTED_PLACEHOLDER_RE } from './icu-syntax.ts';
 import type { Dictionary, TypedMessageBrand } from './types.ts';
 import { notice, warn } from './warnings.ts';
 
 export function schema<T extends Dictionary>(obj: T): T {
-	if (import.meta.env?.DEV) validateSchemaKeys(obj);
+	if (DEV) validateSchemaKeys(obj);
 	return obj;
 }
 
@@ -11,10 +13,6 @@ export function typed<T = Record<string, unknown>>(
 ): TypedMessageBrand<T> {
 	return message as TypedMessageBrand<T>;
 }
-
-// `d'{count}`: ICU reads an apostrophe before a brace as a quote, so the placeholder prints as is.
-// Only after a letter: a quote that is meant comes after a space (`type '{name}' here`).
-const QUOTED_PLACEHOLDER_RE = /\p{L}'(?=\{\s*[^\s,{}]+\s*[,}])/u;
 
 function validateSchemaKeys(obj: unknown, path: string[] = []): void {
 	if (!obj || typeof obj !== 'object') return;

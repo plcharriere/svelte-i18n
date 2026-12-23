@@ -69,11 +69,14 @@ export function resolveDomainLocale(
 	return localeForHost(url.host, config);
 }
 
+// Domain mode on one's own machine, where the real domains can't be used: `fr.localhost:5173`.
+const LOCALHOST_RE = /^(?:(.+)\.)?localhost(:\d+)?$/;
+
 /**
  * The locale a host maps to. Variants inherit `domains` from their parent, so a host can appear
  * in several locales' lists; the one that owns it is the matching locale whose parent does not
  * also match (e.g. `en` over an `en-GB` that inherited `en`'s domains), whatever the declaration
- * order.
+ * order. A `<code>.localhost` nobody declares is that locale's.
  */
 export function localeForHost(
 	host: string,
@@ -90,17 +93,31 @@ export function localeForHost(
 	for (const code of config.codes) {
 		if (matches(code)) return code;
 	}
-	return null;
+	const name = LOCALHOST_RE.exec(h)?.[1];
+	return config.codes.find((code) => code.toLowerCase() === name) ?? null;
 }
 
-/** The first configured domain that actually resolves back to `code`, or `undefined` when the
- *  locale has none of its own (e.g. a variant whose inherited domains belong to its parent). */
+/**
+ * The first configured domain that actually resolves back to `code`, or `undefined` when the
+ * locale has none of its own (e.g. a variant whose inherited domains belong to its parent). From a
+ * `localhost` page (`from`), it's the locale's own `localhost` one: a switch must not leave the
+ * developer's machine for the real site.
+ */
 export function domainForLocale(
 	code: LocaleCode,
-	config: ResolvedI18nConfig
+	config: ResolvedI18nConfig,
+	from?: string
 ): string | undefined {
 	if (!hasLocale(config, code)) return undefined;
-	return config.locales[code].domains.find((d) => localeForHost(d, config) === code);
+	const own = config.locales[code].domains.filter((d) => localeForHost(d, config) === code);
+	const local = own.length > 0 && from ? LOCALHOST_RE.exec(from.toLowerCase()) : null;
+	if (!local) return own[0];
+	const [, , port = ''] = local;
+	const declared = own.find((d) => {
+		const m = LOCALHOST_RE.exec(d);
+		return m && (m[2] ?? '') === port;
+	});
+	return declared ?? `${code.toLowerCase()}.localhost${port}`;
 }
 
 export function resolveActiveLocale(

@@ -63,6 +63,10 @@ export default schema({
 		),
 		summary: typed<{ itemsCount: number; discountCount: number }>(
 			'Tens {itemsCount, plural, one {# item} other {# itens}} e {discountCount, plural, one {# desconto} other {# descontos}}'
+		),
+		richTitle: 'Texto formatado (<T>)',
+		rich: typed<{ count: number }>(
+			'Tens <b>{count, plural, one {# item} other {# itens}}</b>. Os preços e as datas estão na <formatting>página de formatação</formatting>.'
 		)
 	},
 	formatting: {

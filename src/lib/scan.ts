@@ -1,5 +1,5 @@
-// What the Vite plugin reads in one source file: its imports, the names it gives `t` and
-// `translator`, and the keys its calls use. Pure functions over the text, no parser: whatever they
+// What the Vite plugin reads in one source file: its imports, the names it gives `t`, `translator`
+// and `T`, and the keys their calls and tags use. Pure functions over the text, no parser: whatever they
 // can't read must come out as `dynamic` (the route then ships every key), never as nothing.
 
 type Range = [start: number, end: number];
@@ -19,10 +19,15 @@ const OPEN_BLOCK_RE = /<(script|style)(?=[\s>])(?:"[^"]*"|'[^']*'|[^'">])*>/y;
 /**
  * Tell comments, and text (string contents, and a component's markup outside `{…}`), from code.
  * Regular expression literals are recognized by what precedes them, as syntax highlighters do.
+ * `blocks` gives, for each `{` of a component's markup, the `}` that closes it.
  */
-function classify(src: string, component: boolean): { comments: Range[]; text: Range[] } {
+function classify(
+	src: string,
+	component: boolean
+): { comments: Range[]; text: Range[]; blocks: Map<number, number> } {
 	const comments: Range[] = [];
 	const text: Range[] = [];
+	const blocks = new Map<number, number>();
 	const n = src.length;
 
 	/** Read code from `i` to `until`, or, with `braced`, to the `}` that closes it. */
@@ -111,7 +116,7 @@ function classify(src: string, component: boolean): { comments: Range[]; text: R
 
 	if (!component) {
 		code(0, n, false);
-		return { comments, text };
+		return { comments, text, blocks };
 	}
 	let i = 0;
 	let start = 0;
@@ -144,12 +149,14 @@ function classify(src: string, component: boolean): { comments: Range[]; text: R
 		} else if (src[i] === '{' && CLOSE_BLOCK_RE.test(src.slice(i, i + 12))) {
 			i += 2; // not a regular expression
 		} else if (src[i] === '{') {
+			const open = i;
 			markupUntil(i + 1);
 			i = start = code(i + 1, n, true);
+			blocks.set(open, i);
 		} else i++;
 	}
 	markupUntil(n);
-	return { comments, text };
+	return { comments, text, blocks };
 }
 
 /** `src` with `ranges` replaced by spaces: same length, same line breaks. */
@@ -174,6 +181,10 @@ export type Binding = {
 	/** What the name comes from: `import`, an object's property (`const { t } = i18n`), another name of
 	 *  the file (`const tr = t`), or, for the names other files see, an `export` list. */
 	origin: 'import' | 'property' | 'name' | 'export';
+	/** The module an `import` names. */
+	module?: string;
+	/** `import type { … }`: no component. */
+	typeOnly?: boolean;
 };
 
 export type Source = {
@@ -184,6 +195,8 @@ export type Source = {
 	code: string;
 	imports: string[];
 	bindings: Binding[];
+	/** In a component, where each `{` of its markup is closed. `undefined` in a script file. */
+	blocks?: Map<number, number>;
 };
 
 // The default-clause can't cross a quote or `;`, so a side-effect import (`import './keys';`)
@@ -196,7 +209,8 @@ const EXPORT_FROM_RE =
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"\n]+)['"]\s*[,)]/g;
 const SCRIPT_RE = /<script\b[^>]*>([\s\S]*?)<\/script>/g;
 
-const IMPORT_NAMES_RE = /\bimport\s*(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\b/g;
+const IMPORT_NAMES_RE =
+	/\bimport\s*(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\b(?:\s*['"]([^'"\n]+)['"])?/g;
 const EXPORT_NAMES_RE = /\bexport\s*(?:type\s+)?\{([^}]*)\}/g;
 const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=]+)?=/g;
 const SPEC_RE = /^\s*(?:type\s+)?([\w$]+)\s*(?:(?:\bas\b|:)\s*([\w$]+))?\s*(?:=[^=].*)?$/s;
@@ -209,13 +223,13 @@ const INSTANCE_RE = /\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]+)?=\s*createI18n
 const INSTANCE = 'createI18n()';
 
 export function readSource(src: string, component: boolean): Source {
-	const { comments, text } = classify(src, component);
+	const { comments, text, blocks } = classify(src, component);
 	const uncommented = blank(src, comments);
 	const texts: Source['texts'] = [src, uncommented];
 	const imports = new Set<string>();
 	const bindings = new Map<string, Binding>();
-	const bind = (from: string, to: string, origin: Binding['origin']) => {
-		const binding = { from, to, origin };
+	const bind = (from: string, to: string, origin: Binding['origin'], more: Partial<Binding> = {}) => {
+		const binding = { from, to, origin, ...more };
 		bindings.set(JSON.stringify(binding), binding);
 	};
 	for (const t of texts) {
@@ -225,7 +239,10 @@ export function readSource(src: string, component: boolean): Source {
 		for (const m of scripts.matchAll(EXPORT_FROM_RE)) imports.add(m[1]);
 		for (const m of t.matchAll(DYNAMIC_IMPORT_RE)) imports.add(m[1]);
 		for (const m of t.matchAll(IMPORT_NAMES_RE)) {
-			for (const [from, to] of specifiers(m[1])) bind(from, to, 'import');
+			const typeOnly = /^import\s*type\b/.test(m[0]);
+			for (const [from, to, type] of specifiers(m[1])) {
+				bind(from, to, 'import', { module: m[2], typeOnly: typeOnly || type });
+			}
 		}
 		for (const m of t.matchAll(EXPORT_NAMES_RE)) {
 			for (const [from, to] of specifiers(m[1])) bind(from, to, 'export');
@@ -236,34 +253,36 @@ export function readSource(src: string, component: boolean): Source {
 	}
 	for (const m of uncommented.matchAll(ASSIGN_RE)) {
 		if (m[2] === undefined) bind(m[3], m[1], 'name');
-		else if (m[3] === 't' || m[3] === 'translator') bind(m[3], m[1], 'property');
+		else if (['t', 'translator', 'T'].includes(m[3])) bind(m[3], m[1], 'property');
 	}
 	for (const m of uncommented.matchAll(INSTANCE_RE)) bind(INSTANCE, m[1], 'name');
 	return {
 		texts,
 		code: blank(src, [...comments, ...text]),
 		imports: [...imports],
-		bindings: [...bindings.values()]
+		bindings: [...bindings.values()],
+		blocks: component ? blocks : undefined
 	};
 }
 
-function* specifiers(list: string): Generator<[from: string, to: string]> {
+function* specifiers(list: string): Generator<[from: string, to: string, typeOnly: boolean]> {
 	for (const spec of list.split(',')) {
 		const m = SPEC_RE.exec(spec);
-		if (m) yield [m[1], m[2] ?? m[1]];
+		if (m) yield [m[1], m[2] ?? m[1], /^\s*type\s+[\w$]/.test(spec)];
 	}
 }
 
 // --- Names ---------------------------------------------------------------------------------------
 
-/** The names `t` and `translator` go by in the app: their own, plus every alias a file gives them. */
-export type Names = { t: Set<string>; translator: Set<string>; instance: Set<string> };
+/** The names `t`, `translator` and `T` go by in the app: their own, plus every alias a file gives them. */
+export type Names = Record<'t' | 'translator' | 'T' | 'instance', Set<string>>;
 
 /** Follow aliases across files, however they chain (`t` → `translate` in one, → `tr` in another). */
 export function collectNames(sources: Iterable<Source>): Names {
 	const names: Names = {
 		t: new Set(['t']),
 		translator: new Set(['translator']),
+		T: new Set(['T']),
 		instance: new Set([INSTANCE])
 	};
 	const bindings = [...sources].flatMap((s) => s.bindings);
@@ -280,7 +299,12 @@ export function collectNames(sources: Iterable<Source>): Names {
 // --- Keys ----------------------------------------------------------------------------------------
 
 export type Dynamic = { line: number; what: string; kind: 'key' | 'value' | 'import' };
-export type ScanResult = { keys: Set<string>; dynamic: Dynamic[] };
+export type ScanResult = {
+	keys: Set<string>;
+	/** The ones among them that a `<T>` shows. */
+	tagged: Set<string>;
+	dynamic: Dynamic[];
+};
 
 const escapeRe = (s: string) => s.replace(/[$()]/g, '\\$&');
 const oneOf = (names: Iterable<string>) => [...names].map(escapeRe).join('|');
@@ -327,6 +351,53 @@ function keysOf(src: string, code: string, start: number, end: number): string[]
 	// A TypeScript assertion on the literal (`t('a.b' as Key)`) doesn't change the key.
 	if (rest === '' || /^(?:as|satisfies)\s/.test(rest)) return [literal];
 	return rest.startsWith('+') ? [literal + '*'] : undefined;
+}
+
+// What ends an attribute's value without quotes, as Svelte reads it: `<T key=cart.title/>`.
+const UNQUOTED_END_RE = /^(?:[\s"'=<>`]|\/>)/;
+
+/**
+ * The keys that the `key` of a `<T …>` can name, from after the tag's name: as `keysOf()` gives them,
+ * or `null` when it has none. A `{...spread}` can hold a key, or replace one given before it.
+ */
+function keyAttribute(
+	src: string,
+	code: string,
+	blocks: Map<number, number>,
+	i: number
+): string[] | undefined | null {
+	let keys: string[] | undefined | null = null;
+	while (i < src.length && src[i] !== '>') {
+		if (src[i] === '{') {
+			const close = blocks.get(i) ?? src.length;
+			const inner = src.slice(i + 1, close).trim();
+			if (inner.startsWith('...') || inner === 'key') keys = undefined;
+			i = close + 1;
+			continue;
+		}
+		const name = /^[^\s=>{"'/]+/.exec(src.slice(i, i + 100))?.[0];
+		i += name?.length ?? 1;
+		const equals = name && /^\s*=\s*/.exec(src.slice(i, i + 100))?.[0];
+		if (!equals) continue;
+		i += equals.length;
+		const quote = src[i] === '"' || src[i] === "'" ? src[i] : undefined;
+		const start = quote ? i + 1 : i;
+		let block: Range | undefined;
+		const ends = quote ? (at: number) => src[at] === quote : (at: number) => UNQUOTED_END_RE.test(src.slice(at, at + 2));
+		for (i = start; i < src.length && !ends(i); i++) {
+			if (src[i] !== '{') continue;
+			const close = blocks.get(i) ?? src.length;
+			block ??= [i, close];
+			i = close;
+		}
+		if (name === 'key') {
+			if (!block) keys = i > start ? [src.slice(start, i)] : undefined;
+			else if (block[0] === start && block[1] === i - 1) keys = keysOf(src, code, start + 1, i - 1);
+			else keys = block[0] > start ? [src.slice(start, block[0]) + '*'] : undefined;
+		}
+		if (quote) i++;
+	}
+	return keys;
 }
 
 /** The index of the bracket that closes the one at `open`, or `end`. */
@@ -389,15 +460,18 @@ function withoutShadowed(code: string, name: string): string {
 }
 
 /**
- * The keys a file's `t()` calls use, and what can't be read: a key that isn't a literal, a `t` handed
- * to something else (`keys.map(t)`, `menu(t)`, `{t}` as a prop), a module that isn't named literally.
+ * The keys a file's `t()` calls and `<T>` tags use, and what can't be read: a key that isn't a literal,
+ * a `t` handed to something else (`keys.map(t)`, `menu(t)`, `{t}` as a prop), a module that isn't named
+ * literally. `isForeign` tells the modules of other packages: a `T` from one is another component.
  */
 export function scanKeys(
-	{ texts: [src, uncommented], code, bindings }: Source,
+	{ texts: [src, uncommented], code, bindings, blocks }: Source,
 	names: Names,
-	isLocalePath: (path: string) => boolean
+	isLocalePath: (path: string) => boolean,
+	isForeign: (module: string) => boolean = () => false
 ): ScanResult {
 	const keys = new Set<string>();
+	const tagged = new Set<string>();
 	const dynamic: Dynamic[] = [];
 	const seen = new Set<number>();
 	const unreadable = (at: number, kind: Dynamic['kind'], what: string) => {
@@ -412,8 +486,9 @@ export function scanKeys(
 	// `t` that comes from nowhere here (a parameter, a global) is whatever its caller gives it.
 	const bound = new Set(bindings.map((b) => b.to));
 	const known = new Set<string>();
-	for (const { from, to, origin } of bindings) {
-		const translates = names.t.has(from) || names.translator.has(from);
+	for (const { from, to, origin, module, typeOnly } of bindings) {
+		const component = names.T.has(from) && !typeOnly && !(module !== undefined && isForeign(module));
+		const translates = names.t.has(from) || names.translator.has(from) || component;
 		if (translates && (origin === 'import' || origin === 'property')) known.add(to);
 		if (translates && origin === 'export' && to === 'default') {
 			unreadable(uncommented.search(/\bas\s+default\b/), 'value', `${from} as default`);
@@ -486,6 +561,22 @@ export function scanKeys(
 		}
 	}
 
+	// `<T key="cart.title">`, in a component's markup (in its script, `<T>` is TypeScript's).
+	const tags = new RegExp(`<((?:[\\w$]+\\.)*)(${oneOf(names.T)})(?=[\\s/>])`, 'g');
+	for (const m of blocks ? uncommented.matchAll(tags) : []) {
+		if (isCode(m.index)) continue;
+		const owner = m[1].slice(0, -1);
+		if (owner && m[2] !== 'T') continue; // `<x.Rich>`: aliases are plain names
+		const found = keyAttribute(src, code, blocks!, m.index + m[0].length);
+		for (const key of found ?? []) {
+			keys.add(key);
+			tagged.add(key);
+		}
+		if (!found && (owner ? names.instance.has(owner) : known.has(m[2]))) {
+			unreadable(m.index, 'key', `${m[0]} …>`);
+		}
+	}
+
 	// A `t` that isn't called here goes somewhere the scanner can't follow.
 	let uses = code;
 	for (const name of known) uses = withoutShadowed(uses, name);
@@ -503,7 +594,7 @@ export function scanKeys(
 			unreadable(m.index, 'value', m[1]);
 		}
 	}
-	for (const m of uses.matchAll(new RegExp(`(?<![\\w$.])(?:${oneOf(names.instance)})\\s*\\??\\.\\s*t(?![\\w$])`, 'g'))) {
+	for (const m of uses.matchAll(new RegExp(`(?<![\\w$.])(?:${oneOf(names.instance)})\\s*\\??\\.\\s*[tT](?![\\w$])`, 'g'))) {
 		if (!CALLED_RE.test(uses.slice(m.index + m[0].length, m.index + m[0].length + 200))) {
 			unreadable(m.index, 'value', m[0]);
 		}
@@ -521,5 +612,5 @@ export function scanKeys(
 		if (isLocalePath(/^['"`]([^'"`$]*)/.exec(arg)?.[1] ?? '')) continue;
 		unreadable(m.index, 'import', `import(${arg})`);
 	}
-	return { keys, dynamic };
+	return { keys, tagged, dynamic };
 }

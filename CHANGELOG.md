@@ -10,6 +10,7 @@ Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay o
 - **The Vite plugin keeps the full locale files out of the browser build.** Browser code that calls `loadDictionary()` or `loadChain()` needs `svelteI18n({ clientLocales: true })`.
 - **More routes may ship every key.** A `t` the scanner can't follow (`keys.map(t)`, `<Child {t} />`, an `import()` whose module isn't a plain string) used to lose its keys silently. Its routes now ship everything, and the build says where.
 - `setLocale()` keeps the scroll position and focus.
+- In domain mode, `setLocale()` called on `localhost` goes to `<code>.localhost` instead of the real domain.
 - A `parent` that isn't in `locales` throws at setup, and so do a `domains` entry that isn't a host (`https://example.fr`) in domain mode, and an invalid locale code (`zh_TW`) with `strict: true`.
 - In cookie mode, pages are sent with `Vary: Cookie`.
 - In the browser, `getCachedDictionary()` no longer returns the current page's dictionaries.
@@ -17,12 +18,16 @@ Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay o
 
 ### Added
 
+- `<T>`: links, bold and components inside messages. `<T key="signup.terms">` shows `Accept the <terms>terms</terms>` through the page's `terms` snippet.
 - `goto(url, options?)` and `localizeHref(href, locale?)`.
 - `translator(data)`: a `t()` for universal loads (`+page.ts`, `+layout.ts`).
 - `getI18nPageData(event)` for the root layout load.
 - `paths.base` support, and links and redirects built with SvelteKit's `resolve()`.
 - `detectLocale`, in cookie mode: first visits use the browser's language (`Accept-Language`).
 - `svelteI18n({ localeAssets: true })`: the texts ship as static files instead of server code, for very large translations.
+- The build checks the translations: missing texts, broken messages, and params or tags that differ from the default locale's. `svelteI18n({ check: 'error' })` makes it fail on them.
+- `cookieOptions`: the locale cookie's `path`, `domain`, `sameSite` and `maxAge`.
+- In domain mode, `fr.localhost:5173` is the French site, in development and preview, and switching languages stays on `localhost`.
 - `timeZone`, so that dates don't change when a page hydrates.
 - `seo: { origin, keepParams }`.
 - `warnings: false`, to silence diagnostics.

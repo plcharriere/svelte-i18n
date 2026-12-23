@@ -1,6 +1,6 @@
 # svelte-i18n
 
-Typed, ICU-aware, SSR-safe i18n for **SvelteKit 3 + Svelte 5** with per-route scoping.
+Typed, ICU-aware, SSR-safe i18n for **SvelteKit 3 + Svelte 5** with per-route scoping. [Live demo](https://svelte-i18n.plcharriere.workers.dev).
 
 ```ts
 t('cart.items', { count: 2 });   // ✅ typed from the schema
@@ -56,6 +56,7 @@ import { createI18n } from '@plcharriere/svelte-i18n';
 
 export const {
   t,
+  T,
   translator,
   setLocale,
   getCurrentLocale,
@@ -95,7 +96,7 @@ export const {
 });
 ```
 
-`createI18n()` returns the typed locale bundle: `t` and `translator` (typed against your schema), and `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `localizeHref`, `goto`, `isLoadingLocale`, `getLoadingLocale` — all typed against the locale codes you configured. `getSeoLinks` is schema-agnostic and imported directly from the package.
+`createI18n()` returns the typed locale bundle: `t`, `T` and `translator` (typed against your schema), and `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `localizeHref`, `goto`, `isLoadingLocale`, `getLoadingLocale` — all typed against the locale codes you configured. `getSeoLinks` is schema-agnostic and imported directly from the package.
 
 Each helper is also re-exported from `@plcharriere/svelte-i18n` directly with loose `string` typing — handy if you don't need strict type-checking on locale codes:
 
@@ -192,10 +193,12 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 ## Features
 
 - **Typed keys + params**, merged across every locale.
+- **Links, bold and components in messages**, with `<T>`: `I accept the <terms>terms</terms>`. Safe: a message can't bring its own HTML.
 - **Three routing modes** — `path` / `cookie` / `domain`.
 - **Locale variants** — `en-GB → en → default`, partial dictionaries supported. Inherited messages format with the variant's own plural, number and date rules (an `en-GB` page shows `5 Nov 2026`). A cross-language fallback to the default locale keeps the default's rules.
 - **Full ICU** — plural, select, selectordinal, number / date / currency formats via `intl-messageformat`.
 - **Per-route dictionary scoping** — optional Vite plugin ships only the keys each page actually uses. Landing visitors don't download admin strings. No namespaces, no opt-in lists.
+- **Checked translations** — the build lists missing texts, broken messages and misspelt params.
 - **SSR-safe** — concurrent requests can't leak locales into each other.
 - **SEO** — canonical + hreflang + x-default, one URL per page.
 - **`<html lang dir>`** tracks the active locale, on the server and client.
@@ -205,8 +208,9 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 
 | Export | Purpose |
 | --- | --- |
-| `createI18n(config)` | Setup. Returns the typed bundle (`t`, `translator`, `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `localizeHref`, `goto`, `isLoadingLocale`, `getLoadingLocale`). |
+| `createI18n(config)` | Setup. Returns the typed bundle (`t`, `T`, `translator`, `setLocale`, `getCurrentLocale`, `getDefaultLocale`, `getLocales`, `localizeHref`, `goto`, `isLoadingLocale`, `getLoadingLocale`). |
 | `t(key, params?)` | Typed translator. |
+| `<T key params?>` | `t()` for messages that hold links, bold or components. See [Links and formatting in messages](#links-and-formatting-in-messages). |
 | `translator(data)` | A `t()` for universal loads (`+page.ts`, `+layout.ts`): `const t = translator(await parent())`. See [Universal loads](#universal-loads). |
 | `localizeHref(href, locale?)` | The URL of an app path in a locale (default: the active one): `/fr/about` in path mode (`/en/about` for the default locale from another one), `/about?lang=fr` in cookie mode, `//example.fr/about` in domain mode. For `window.open()`, links outside the markup, links to another locale, and `fetch()` (see [Endpoints](#path)). Takes what SvelteKit's `resolve()` returns, on the server too. |
 | `goto(url, options?)` | SvelteKit's `goto()`, staying in the active locale in path mode: `goto('/cart')` on `/fr/…` goes to `/fr/cart`. Use it instead of the one from `$app/navigation`. |
@@ -227,7 +231,38 @@ The locale helpers (`setLocale` and friends) are re-exported standalone from `@p
 
 Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest? })`, and `getI18nPageData(event)` for the root `+layout.server.ts` load.
 
-Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n({ routesDir?, localesDir?, aliases?, clientLocales?, localeAssets? })` — see [Per-route scoping](#per-route-scoping) and [Texts in static files](#texts-in-static-files).
+Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n({ routesDir?, localesDir?, aliases?, clientLocales?, localeAssets?, check? })` — see [Per-route scoping](#per-route-scoping), [Texts in static files](#texts-in-static-files) and [Checking the translations](#checking-the-translations).
+
+## Links and formatting in messages
+
+A sentence with a link in it is one message: cut in pieces, it can't be translated well. Mark the link with a tag, and say in the page what the tag is:
+
+```ts
+// src/locales/en.ts
+signup: {
+  terms: typed<{ count: number }>(
+    'Accept the <terms>terms of sale</terms> to order <b>{count, plural, one {# item} other {# items}}</b>.'
+  )
+}
+```
+
+```svelte
+<script>
+  import { T } from '../i18n';
+</script>
+
+<T key="signup.terms" params={{ count: 2 }}>
+  {#snippet terms(content)}<a href="/terms">{@render content()}</a>{/snippet}
+</T>
+```
+
+- Each `<tag>` is shown by the snippet of the same name, which receives what's inside. Translators can move tags around, nest them, and put them inside a plural.
+- `<b>`, `<i>`, `<strong>`, `<em>` and `<br>` need no snippet. A snippet with that name replaces them.
+- A tag can be empty: `Click <icon/> to save`, with `{#snippet icon()}<SaveIcon />{/snippet}`.
+- **No HTML gets in.** Any other tag needs a snippet of the page (without one, its text is shown, with a warning), a tag with attributes is refused, and params are always shown as text.
+- Give tags names a snippet can have (`<myLink>`, not `<my-link>`), other than `key` and `params`.
+- Svelte's scoped styles don't reach the built-in `<b>`: use `:global(b)`, or a snippet.
+- `t()` shows tags as they're written. To show a `<b>` as text with `<T>`, quote it: `'<b>'`.
 
 ## Routing modes
 
@@ -267,15 +302,17 @@ URLs stay the same across locales (`/about`). The active locale is read from a c
 - **Best for:** apps where URL stability matters (auth flows, shared links, deep-linked state) and SEO per-language isn't a priority.
 - **Switching:** `setLocale('fr')` writes the cookie and re-runs server loads in the new locale. The page switches when the new locale's data arrives, so there's no flash of fallback text.
 - **First visit:** without a cookie, visitors get the default locale. With `detectLocale: true`, they get the one their browser asks for (`Accept-Language`): `fr-CH` finds `fr`, `pt-PT` finds `pt-BR`, and a language you don't have gives the default. The guess sets no cookie, so the site follows the browser until `setLocale()` or `?lang=` makes a choice, which then always wins. The other modes ignore it: there, the URL decides.
+- **The cookie** lasts a year, is sent to the whole origin and is `SameSite=Lax`, and `Secure` over https. Change that with `cookieOptions`: `{ path: '/app' }` for an app under `paths.base`, `{ domain: 'example.com' }` to share the choice with subdomains, `{ sameSite: 'none' }` for a site shown in another site's frame. On a live site, use a new `cookieName` when you change `path` or `domain`: the old cookie would stay next to the new one.
 - **Caching:** pages are sent with `Vary: Cookie`, since one URL has a page per locale, and with `Accept-Language` too under `detectLocale`.
 - **Cross-tab sync:** when a tab calls `setLocale`, every other tab on the same origin updates automatically via `BroadcastChannel`. Toggle with `syncTabs: false`; rename the channel with `syncChannel: 'my-app'` if you need to isolate from another app sharing the origin.
 
 ### `domain`
 
-The locale is picked by `event.url.host`. Each language declares one or more `domains: ['example.fr', 'fr.example.com']`: hosts, without `https://` or a path, and with the port when it isn't the default one (`'fr.localhost:5173'`). Anything else throws at setup.
+The locale is picked by `event.url.host`. Each language declares one or more `domains: ['example.fr', 'fr.example.com']`: hosts, without `https://` or a path, and with the port when it isn't the default one (`'example.fr:8443'`). Anything else throws at setup.
 
 - **Best for:** multi-region deployments where each language lives on its own domain or subdomain.
 - **Switching:** `setLocale('fr')` navigates to the configured domain for `fr`, unless the current host is already one of its domains. Unmapped hosts fall back to the default (or 404, see `domainFallback`).
+- **On your machine**, each locale is at `<code>.localhost`: `fr.localhost:5173` is French, in development and in preview, with nothing to configure. `setLocale()` and `localizeHref()` stay there instead of going to the real domains. If a browser can't open such an address, add `127.0.0.1 fr.localhost` to your `/etc/hosts`.
 - **Variants:** a variant without its own `domains` inherits its parent's list. A host belongs to the locale that declares it (e.g. `en` over an `en-GB` that inherited it), whatever the declaration order. A variant with no domain of its own gets no hreflang alternate, and `setLocale()` to it warns and does nothing.
 
 ## Config options
@@ -289,6 +326,7 @@ createI18n({
 
   strict: false,             // throw instead of warn on missing keys / params / fallbacks
   cookieName: 'locale',      // cookie mode only
+  cookieOptions: {},         // cookie mode only — { path, domain, sameSite, maxAge }, see `cookie` above
   detectLocale: false,       // cookie mode only — `true`: first visits use the browser's language
   domainFallback: 'default', // 'default' | '404' (domain mode)
   seo: true,                 // `false` to suppress getSeoLinks() output, or options:
@@ -366,9 +404,30 @@ Calls are found through `t`, a member call (`i18n.t(…)`), a `translator()` (`c
 | `t(key)`, anything else that isn't a plain string | full dictionaries for every route that renders it, with a build warning pointing at the call |
 | `t` passed on instead of called: `keys.map(t)`, `menu(t)`, `<Child {t} />` | the same |
 
+`<T>` follows the same rules through its `key`: `<T key="cart.title">`, `key={ok ? 'a.yes' : 'a.no'}`, `key="errors.{code}"`. A `{...spread}` can hold any key, so it counts as one the scanner can't read.
+
 A key the scanner can't read never goes missing in the browser: its routes just aren't pruned. Prefer literals or a static prefix to keep them small.
 
 **Dev HMR:** edit a locale file, or start using a new key in a component, and the page refetches its data: the new text shows up without a reload, and component state is kept.
+
+## Checking the translations
+
+With the Vite plugin, each build compares your locales with the default one:
+
+```
+[svelte-i18n] Translations to check in src/i18n.ts:
+  fr: 9 of 98 texts missing, shown in en: nav.cart, seo.* (8)
+  fr: 1 text that en doesn't have: nav.crat
+  fr: cart.items uses {nombre}, which en doesn't, and not {count}
+  fr: signup.terms uses <termes>, which en doesn't, and not <terms>
+  es: cart.total can't be read (MALFORMED_ARGUMENT), so it shows nothing: {count, plural, one {# artículo …
+  pt: modal.body leaves out {name}
+```
+
+- By default it only reports. `svelteI18n({ check: 'error' })` makes the build fail, for example in CI; `check: false` turns it off. A text that only leaves out a param or a tag never fails a build: it can be meant.
+- A variant can miss texts, since it shows its parent's. A locale can use a param of its own if its `typed<{ … }>()` declares it: `t()` then requires it.
+- Tags are compared in the messages that `<T>` shows.
+- The check runs the file that calls `createI18n()` and your locale files. Where those import SvelteKit's modules (`$app/…`, `$env/…`), they get `undefined`.
 
 ## Universal loads
 

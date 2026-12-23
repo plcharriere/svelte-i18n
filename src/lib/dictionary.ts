@@ -1,3 +1,4 @@
+import { DEV } from 'esm-env';
 import { fallbackChain, getCurrentConfig, hasLocale, isInParentChain } from './config.ts';
 import type {
 	Dictionary,
@@ -74,7 +75,7 @@ export async function loadDictionary(
 		views.clear();
 		return empty;
 	}
-	if (import.meta.env?.DEV && typeof window !== 'undefined' && !KEEPS_CLIENT_LOCALES) {
+	if (DEV && typeof window !== 'undefined' && !KEEPS_CLIENT_LOCALES) {
 		notice(
 			'client-locales',
 			`Locale "${code}" was loaded in the browser. The production build leaves the full locale ` +

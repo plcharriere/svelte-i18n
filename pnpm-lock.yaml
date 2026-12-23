@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      esm-env:
+        specifier: ^1.2.2
+        version: 1.2.2
       intl-messageformat:
         specifier: ^12.2.0
         version: 12.2.0

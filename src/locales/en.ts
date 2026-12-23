@@ -63,6 +63,10 @@ export default schema({
 		),
 		summary: typed<{ itemsCount: number; discountCount: number }>(
 			'You have {itemsCount, plural, one {# item} other {# items}} and {discountCount, plural, one {# discount} other {# discounts}}'
+		),
+		richTitle: 'Rich text (<T>)',
+		rich: typed<{ count: number }>(
+			'You have <b>{count, plural, one {# item} other {# items}}</b>. Prices and dates are on the <formatting>formatting page</formatting>.'
 		)
 	},
 	formatting: {

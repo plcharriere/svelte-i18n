@@ -13,7 +13,7 @@ import {
 	splitHref
 } from './path-locale.ts';
 import { domainForLocale, localeForHost } from './resolver.ts';
-import { getActiveLocale, getRequestPath } from './active-locale.ts';
+import { getActiveLocale, getCurrentHost, getRequestPath } from './active-locale.ts';
 import { warn } from './warnings.ts';
 import type { LocaleCode, LocaleInfo, ResolvedLocaleDefinition } from './types.ts';
 
@@ -79,7 +79,7 @@ export function localizeHref(href: string, locale?: LocaleCode): string {
 		return url.pathname + url.search + url.hash;
 	}
 	if (code === active) return href;
-	const host = domainForLocale(code, config);
+	const host = domainForLocale(code, config, getCurrentHost());
 	return host ? `//${host}${href}` : href;
 }
 
@@ -125,10 +125,11 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 		setLoadingLocale(code);
 		try {
 			// The same cookie the handle sets, with the `Secure` SvelteKit adds to it over https.
-			const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-			document.cookie = `${config.cookieName}=${encodeURIComponent(
-				code
-			)}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax${secure}`;
+			const { path, domain, sameSite, maxAge } = config.cookieOptions;
+			document.cookie =
+				`${config.cookieName}=${encodeURIComponent(code)}; path=${path}; max-age=${maxAge}; SameSite=${sameSite}` +
+				(domain ? `; domain=${domain}` : '') +
+				(window.location.protocol === 'https:' ? '; Secure' : '');
 			// The active locale changes when the invalidated page data lands, together with its
 			// dictionaries. Switching earlier would render every t() against a missing dictionary
 			// (fallback text, warnings, or a throw in strict mode) until then.
@@ -154,7 +155,7 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 	if (config.mode === 'domain') {
 		// The first domain that resolves back to `code` — a variant's inherited domains belong to
 		// its parent, and navigating there would land on the parent locale.
-		const domain = domainForLocale(code, config);
+		const domain = domainForLocale(code, config, getCurrentHost());
 		if (!domain) {
 			warn(
 				'no-domain-mapping',

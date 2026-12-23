@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isRedirect, type RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
-import { setServerLocaleAccessor, setServerPathAccessor } from './active-locale.ts';
+import { setServerLocaleAccessor, setServerRequestAccessor } from './active-locale.ts';
 import { fallbackChain, getCurrentConfig } from './config.ts';
 import { getCachedDictionary, loadChain } from './dictionary.ts';
 import { manifest as builtinManifest } from './manifest.ts';
@@ -18,11 +18,11 @@ import type {
 	ResolvedI18nConfig
 } from './types.ts';
 
-// The active locale and the path of the request being handled, read by t(), localizeHref() and
+// The active locale and the URL of the request being handled, read by t(), localizeHref() and
 // friends on the server. Per request, so concurrent requests can't see each other's.
-const currentRequest = new AsyncLocalStorage<{ locale: LocaleCode; path: string }>();
+const currentRequest = new AsyncLocalStorage<{ locale: LocaleCode; path: string; host: string }>();
 setServerLocaleAccessor(() => currentRequest.getStore()?.locale);
-setServerPathAccessor(() => currentRequest.getStore()?.path);
+setServerRequestAccessor(() => currentRequest.getStore());
 
 export type I18nLocals = Required<Omit<I18nPageData, 'seo'>>;
 
@@ -103,10 +103,8 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 		const code = resolution.code;
 		if (config.mode === 'cookie' && resolution.persistCookie) {
 			event.cookies.set(config.cookieName, resolution.persistCookie, {
-				path: '/',
-				maxAge: 60 * 60 * 24 * 365,
-				sameSite: 'lax',
-				httpOnly: false
+				...config.cookieOptions,
+				httpOnly: false // setLocale() writes it in the browser
 			});
 		}
 
@@ -123,7 +121,7 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 		const localized = config.mode === 'path' && code !== config.defaultLocale;
 		let response: Response;
 		try {
-			response = await currentRequest.run({ locale: code, path: event.url.pathname }, () =>
+			response = await currentRequest.run({ locale: code, path: event.url.pathname, host: event.url.host }, () =>
 				resolve(event, {
 					transformPageChunk: ({ html, done }) => {
 						if (!done) return html;

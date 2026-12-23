@@ -4,8 +4,10 @@ import type {
 	SchemaFromLocales,
 	TypedArgs,
 	TypedKey,
-	TypedMessageBrand
+	TypedMessageBrand,
+	TypedTComponent
 } from '../../src/lib/types.ts';
+import type { Snippet } from 'svelte';
 
 type S = {
 	errors: { 404: 'Not found'; '500': 'Oops' };
@@ -61,3 +63,27 @@ interface EnInterface {
 export type InterfaceLocale = Assert<
 	IsEqual<TypedKey<SchemaFromLocales<{ en: Loads<EnInterface> }>>, 'nav.home'>
 >;
+
+// `<T>`: written as the class Svelte's tools see, `<T key="nav.home" />` is `new T({ target, props })`.
+declare const T: TypedTComponent<S>;
+declare const target: Element;
+declare const terms: Snippet<[content: Snippet]>;
+export const tags = [
+	new T({ target, props: { key: 'nav.home' } }),
+	new T({ target, props: { key: 'nav.home', terms, params: { any: 1 } } }),
+	new T({ target, props: { key: 'cart.items', params: { count: 1 }, b: terms } }),
+	// The content a snippet is given needs no annotation.
+	new T({ target, props: { key: 'nav.home', terms: (content) => terms(content satisfies Snippet) } }),
+	// @ts-expect-error a misspelt key
+	new T({ target, props: { key: 'nav.hone' } }),
+	// @ts-expect-error params are required
+	new T({ target, props: { key: 'cart.items' } }),
+	// @ts-expect-error a param is missing
+	new T({ target, props: { key: 'cart.items', params: {} } }),
+	// @ts-expect-error a param of the wrong type
+	new T({ target, props: { key: 'cart.items', params: { count: 'x' } } }),
+	// @ts-expect-error a tag must be a snippet
+	new T({ target, props: { key: 'nav.home', terms: 12 } })
+];
+declare const Loosely: TypedTComponent;
+export const loose = new Loosely({ target, props: { key: 'anything', params: { a: 1 }, terms } });

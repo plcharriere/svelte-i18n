@@ -1,7 +1,8 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import LocaleSwitcher from '../../LocaleSwitcher.svelte';
 	import { pageTitle } from '../../page-title';
-	import { t } from '../../i18n';
+	import { t, T } from '../../i18n';
 
 	let { data } = $props();
 
@@ -42,6 +43,15 @@
 		<li>{t('cart.available', { count: discountCount })}</li>
 		<li>{t('cart.summary', { itemsCount, discountCount })}</li>
 	</ul>
+</section>
+
+<section class="card">
+	<h2>{t('cart.richTitle')}</h2>
+	<p class="result">
+		<T key="cart.rich" params={{ count: itemsCount }}>
+			{#snippet formatting(content)}<a href={resolve('/formatting')}>{@render content()}</a>{/snippet}
+		</T>
+	</p>
 </section>
 
 <section class="card">

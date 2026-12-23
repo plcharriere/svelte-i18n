@@ -186,6 +186,25 @@ describe('normalizeConfig — options checked at setup', () => {
 		// Only domain mode uses them.
 		expect(() => normalizeConfig({ locales: { en: { domains: ['https://x'] } } })).not.toThrow();
 	});
+	it('cookieOptions has safe defaults, and refuses what would break the cookie', () => {
+		const year = 60 * 60 * 24 * 365;
+		expect(normalizeConfig({ locales }).cookieOptions).toEqual({ path: '/', sameSite: 'lax', maxAge: year });
+		const own = { path: '/app', domain: 'example.com', sameSite: 'none', maxAge: 60 } as const;
+		expect(normalizeConfig({ locales, cookieOptions: own }).cookieOptions).toEqual(own);
+		for (const bad of [
+			{ path: 'app' },
+			{ path: '/a; Domain=x' },
+			{ domain: 'https://example.com' },
+			{ domain: 'x; Path=/' },
+			{ sameSite: 'Lax; x' as 'lax' },
+			{ maxAge: NaN },
+			{ maxAge: '60' as unknown as number }
+		]) {
+			expect(() => normalizeConfig({ locales, cookieOptions: bad }), JSON.stringify(bad)).toThrow(
+				`cookieOptions.${Object.keys(bad)[0]}`
+			);
+		}
+	});
 	it('timeZone must be one Intl knows', () => {
 		expect(normalizeConfig({ locales, timeZone: 'Europe/Paris' }).timeZone).toBe('Europe/Paris');
 		expect(() => normalizeConfig({ locales, timeZone: 'Paris' })).toThrow(/timeZone "Paris"/);

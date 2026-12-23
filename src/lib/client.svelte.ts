@@ -1,5 +1,6 @@
 import { beforeNavigate, goto } from '$app/navigation';
 import { page } from '$app/state';
+import { DEV } from 'esm-env';
 import { setClientLocaleAccessor, setClientPageAccessor } from './active-locale.ts';
 import { listenForDevReloads } from './client-dev.ts';
 import { localizedNavigationTarget, observeLinks, rewriteLinks } from './client-links.ts';
@@ -58,7 +59,7 @@ export function setupI18n(read: () => I18nPageData): void {
 		if (!config) return;
 		const target = localizedNavigationTarget(nav, locale, config);
 		if (!target) return;
-		if (import.meta.env?.DEV) {
+		if (DEV) {
 			notice(
 				'unlocalized-goto',
 				`goto('${nav.to!.url.pathname}') was issued again as '${target}': its options are lost and ` +

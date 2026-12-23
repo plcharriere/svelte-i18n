@@ -63,6 +63,10 @@ export default schema({
 		),
 		summary: typed<{ itemsCount: number; discountCount: number }>(
 			'لديك {itemsCount, plural, zero {لا عناصر} one {# عنصر} two {# عنصران} few {# عناصر} many {# عنصرا} other {# عنصر}} و{discountCount, plural, zero {لا خصومات} one {# خصم} two {# خصمان} few {# خصومات} many {# خصما} other {# خصم}}'
+		),
+		richTitle: 'نص منسق (<T>)',
+		rich: typed<{ count: number }>(
+			'لديك <b>{count, plural, zero {لا عناصر} one {# عنصر} two {# عنصران} few {# عناصر} many {# عنصرا} other {# عنصر}}</b>. الأسعار والتواريخ في <formatting>صفحة التنسيق</formatting>.'
 		)
 	},
 	formatting: {

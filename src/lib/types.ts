@@ -1,3 +1,5 @@
+import type { ComponentConstructorOptions, Snippet, SvelteComponent } from 'svelte';
+
 export type LocaleCode = string;
 
 export type RoutingMode = 'path' | 'cookie' | 'domain';
@@ -35,6 +37,17 @@ export type Dictionary = { [key: string]: Dictionary | string };
 
 export type LocalesMap = Record<LocaleCode, LocaleDefinition>;
 
+export type CookieOptions = {
+	/** Defaults to `'/'`: the whole origin. Under `paths.base`, `'/app'` keeps it to the app. */
+	path?: string;
+	/** `'example.com'` shares the cookie with its subdomains. Defaults to the page's own host. */
+	domain?: string;
+	/** Defaults to `'lax'`. `'none'` is for sites shown in another site's frame. */
+	sameSite?: 'lax' | 'strict' | 'none';
+	/** In seconds. Defaults to a year. */
+	maxAge?: number;
+};
+
 export type I18nConfig<L extends LocalesMap = LocalesMap> = {
 	/**
 	 * How the active locale is resolved per request. Defaults to `'path'`.
@@ -56,7 +69,10 @@ export type I18nConfig<L extends LocalesMap = LocalesMap> = {
 	defaultLocalePath?: 'redirect' | 'allow' | '404';
 	locales: L;
 	strict?: boolean;
+	/** Cookie mode: the locale cookie's name. Defaults to `'locale'`. */
 	cookieName?: string;
+	/** Cookie mode: the locale cookie's attributes. It's `Secure` over https whatever they are. */
+	cookieOptions?: CookieOptions;
 	domainFallback?: 'default' | '404';
 	/**
 	 * Emit `<link rel="canonical">` + hreflang alternates from `<I18n />`.
@@ -106,6 +122,7 @@ export type ResolvedI18nConfig = {
 	loaders: LocaleLoaderMap;
 	strict: boolean;
 	cookieName: string;
+	cookieOptions: CookieOptions & Required<Omit<CookieOptions, 'domain'>>;
 	domainFallback: 'default' | '404';
 	seo: boolean;
 	seoOrigin?: string;
@@ -238,3 +255,25 @@ export type TypedArgs<S, K extends string> = [S] extends [undefined]
 		: [ParamsOf<ValueAt<S, K>>] extends [never]
 			? [params?: Record<string, unknown>]
 			: [params: UnionToIntersection<ParamsOf<ValueAt<S, K>>>];
+
+/** What a page gives `<T>` for a `<tag>` of the message: `{#snippet terms(content)}…{/snippet}`. */
+export type TagSnippet = Snippet<[content: Snippet]>;
+
+type RequiredParams<S, K extends string> = Exclude<TypedArgs<S, K>[0], undefined>;
+
+/**
+ * The props of `<T>`: the key, its params (required when the message is typed), and one snippet per
+ * tag. Props can't be typed as "any other name", so the last part also admits what the first two are.
+ * `NoInfer`: only `key` decides which message it is.
+ */
+export type TProps<S, K extends TypedKey<S>> = { key: K } & ([] extends TypedArgs<S, NoInfer<K>>
+	? { params?: Record<string, unknown> }
+	: { params: RequiredParams<S, NoInfer<K>> }) & {
+		[tag: string]: TagSnippet | NoInfer<K> | RequiredParams<S, NoInfer<K>> | undefined;
+	};
+
+/** The `<T>` component, typed against a schema. Written as a class: Svelte's `Component` type can't be
+ *  generic over its props. */
+export type TypedTComponent<S = undefined> = {
+	new <K extends TypedKey<S>>(options: ComponentConstructorOptions<TProps<S, K>>): SvelteComponent<TProps<S, K>>;
+};

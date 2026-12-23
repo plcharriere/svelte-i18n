@@ -11,6 +11,7 @@ import {
 	localizeHref as rawLocalizeHref
 } from './locale.ts';
 import { goto as rawGoto } from './navigation.ts';
+import RawT from './RichText.svelte';
 import { t as rawT } from './t.svelte.ts';
 import { translator as rawTranslator } from './translator.ts';
 import type {
@@ -20,7 +21,8 @@ import type {
 	LocalesMap,
 	SchemaFromLocales,
 	TypedArgs,
-	TypedKey
+	TypedKey,
+	TypedTComponent
 } from './types.ts';
 
 export type LocaleCodeOf<L extends LocalesMap> = keyof L & string;
@@ -36,6 +38,8 @@ export type TypedT<S = undefined> = <K extends TypedKey<S>>(
 
 export type I18nInstance<L extends LocalesMap> = {
 	t: TypedT<SchemaFromLocales<L>>;
+	/** `t()` as a component, for messages with links, bold or components in them: `<T key="…">`. */
+	T: TypedTComponent<SchemaFromLocales<L>>;
 	/** A typed `t()` for universal loads, bound to the page's i18n data (see `translator`). */
 	translator: (data: { i18n?: I18nPageData }) => TypedT<SchemaFromLocales<L>>;
 	setLocale: (code: LocaleCodeOf<L>) => Promise<void>;
@@ -56,6 +60,7 @@ export function createI18n<L extends LocalesMap>(
 	setCurrentConfig(resolved);
 	return {
 		t: rawT,
+		T: RawT,
 		translator: rawTranslator,
 		setLocale: rawSetLocale,
 		getCurrentLocale: rawGetCurrentLocale,
@@ -65,5 +70,5 @@ export function createI18n<L extends LocalesMap>(
 		goto: rawGoto,
 		isLoadingLocale: rawIsLoadingLocale,
 		getLoadingLocale: rawGetLoadingLocale
-	} as I18nInstance<L>;
+	} as unknown as I18nInstance<L>;
 }

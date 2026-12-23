@@ -227,6 +227,7 @@ Requirements for domain mode:
 - Locale resolution in domain mode must happen before rendering localized content.
 - If the request host does not match a configured locale mapping, the library must either fall back to the default language or reject the request, depending on configuration.
 - If multiple locales list the same domain, the first one in declaration order must win, except that a variant never takes a domain from its parent: a variant's inherited `domains` belong to the parent, whatever the declaration order.
+- `<code>.localhost`, on any port and whatever its case, must resolve to that locale unless a locale declares that host. From a `localhost` page, `setLocale()` and `localizeHref()` must stay on it: they must use the locale's own domain on `localhost` with the same port if it declares one, else `<code>.localhost` with that port.
 - `setLocale()` to a locale with no domain of its own, and SEO alternates for it, must be skipped (with a `no-domain-mapping` warning for `setLocale()`).
 
 Example metadata:
@@ -260,6 +261,7 @@ Path mode, cookie mode, and domain mode should be treated as distinct configurat
 
 - `strict?: boolean` — when `true`, validation events (missing keys, missing params, dotted schema keys, fallback-to-default, unknown locales) throw instead of emitting `console.warn`. Defaults to `false`.
 - `cookieName?: string` — name of the locale cookie used in `cookie` mode. Defaults to `'locale'`.
+- `cookieOptions?: { path?: string; domain?: string; sameSite?: 'lax' | 'strict' | 'none'; maxAge?: number }` — attributes of the locale cookie. Default to `'/'`, the page's own host, `'lax'` and one year. A value that would break the cookie must be rejected at initialization.
 - `domainFallback?: 'default' | '404'` — behavior in `domain` mode when the request host matches no configured locale. `'default'` serves the default language; `'404'` returns a 404. Defaults to `'default'`.
 - `seo?: boolean | { origin?: string; keepParams?: string[] }` — gate and options for the SEO helper defined in §12. When `false`, `getSeoLinks()` returns `undefined` so callers can wire `seo: getSeoLinks(...)` unconditionally without emitting tags. Defaults to `true`.
 - `timeZone?: string` — IANA time zone for dates and times in messages. Defaults to each machine's own. An unknown zone must be rejected at initialization.
@@ -508,7 +510,7 @@ The library must expose utilities for reading and changing the active locale.
 - `setLocale(code)` must reject or ignore unknown locale codes.
 - `setLocale(code)` must integrate with the configured routing mode when locale changes affect the URL, cookie, domain, or navigation flow.
 - In `path` mode, `setLocale(code)` must navigate to the equivalent localized route.
-- The cookie `setLocale(code)` writes must be the one the server writes: same name, path and lifetime, and `Secure` over https.
+- The cookie `setLocale(code)` writes must be the one the server writes: same name and attributes (`cookieOptions`), and `Secure` over https.
 - In `cookie` mode, `setLocale(code)` must update the locale cookie and refresh route state through SvelteKit navigation or invalidation without a full page reload.
 - In `domain` mode, `setLocale(code)` must navigate to the mapped locale domain.
 - In `domain` mode, if the target locale has no configured domain, `setLocale(code)` must do nothing.
@@ -702,6 +704,16 @@ The library must support ICU message syntax for interpolation and pluralization.
 - Plain ICU strings without `typed()` remain valid but do not contribute TypeScript param typing.
 - Plain ICU strings without `typed()` must not be treated as typed message definitions during validation.
 
+### Rich Text
+
+- `<T key params>` must render a message whose text holds `<tags>`. Each tag must be rendered by the snippet of the same name given to `<T>`, which receives the tag's content as a snippet. Tags may be nested, be inside a plural or select branch, and be empty (`<icon/>`).
+- `<b>`, `<i>`, `<strong>`, `<em>` and `<br>` must render without a snippet, and a snippet of that name must replace them.
+- A message or a param must never bring other HTML: a tag without a snippet shows its content with a `missing-tag` warning, a tag with attributes is a malformed message, and params are rendered as text.
+- A param and a tag of the same name must be independent.
+- An apostrophe between a letter and a tag (`l'<b>été</b>`) must be read as an apostrophe.
+- `t()` must return tags as they are written.
+- `<T>` must agree with `t()` on everything else: the key's lookup, warnings, reactivity, server rendering and hydration. When a param changes, the elements around it must be kept.
+
 ### English Example
 
 ```ts
@@ -800,6 +812,7 @@ The library must support typed translation authoring through `schema()` and `typ
 - `typed()` must allow explicit TypeScript typing of message params.
 - Plain string leaves must remain valid inside `schema()` for messages without explicit param typing.
 - The canonical locale schema must provide typed translation keys for `t()`.
+- `createI18n()` must return a `T` component typed the same way: `<T key params>` must reject unknown keys, missing or mistyped params, and tags that aren't snippets.
 - When a message is defined through `typed()`, `t()` should enforce the declared param shape for that key.
 - Typed message params should be derived from the combined param usage across all locales for the same translation key.
 - If multiple locales define different params for the same translation key, the resulting `t()` param type must include all of those params.
@@ -902,6 +915,13 @@ The library must support validation and document-level locale integration.
 - The library should support head-tag integration for locale-aware metadata such as canonical links and alternate links.
 - Locale metadata may include a `domains` field for use in domain-based locale routing.
 
+### Build-Time Check
+
+- With the Vite plugin, a production build must compare every locale with the default one (completed by its parents), and report: texts a root locale lacks, texts the default locale lacks, messages ICU can't read, a placeholder disabled by an apostrophe, and params and tags the default message doesn't have or that a translation leaves out.
+- Missing texts of a variant must not be reported: it shows its parent's. A param declared by any locale's `typed<{ … }>()` for that key must be accepted in all. Where the declared names can't be told (`typed<Params>()`), params must not be reported as unknown.
+- `check: 'error'` must make the build fail on them, except on a translation that only leaves out a param or a tag. `check: false` must turn the check off. The default must only report.
+- A config that can't run on its own must give a warning (a failure with `'error'`), and a locale that can't be loaded must not prevent checking the others.
+
 ### Warning Codes
 
 Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported once per key, capped at 1,000 distinct keys per code per process, after which a single notice says further warnings are suppressed. In strict mode every occurrence throws. `quoted-placeholder`, `unlocalized-goto`, `client-locales` and `seo-origin` are advice: they are given once per process (once per message for `quoted-placeholder`) and never throw.
@@ -912,6 +932,7 @@ Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported o
 | `fallback-to-default` | The key came from the default locale as a cross-language fallback (not from a parent). |
 | `missing-param` | An ICU message is missing a parameter; a neutral value is substituted. |
 | `icu-error` | ICU formatting failed; `t()` returns `''`. |
+| `missing-tag` | `<T>` has no snippet for a tag of its message; the tag's content is shown alone. |
 | `missing-loader` | A root locale (no `parent`) has no `load`. A variant without one is treated as empty, silently. |
 | `unknown-locale` | `setLocale()` was called with an unconfigured code. |
 | `no-domain-mapping` | Domain mode: `setLocale()` to a locale with no domain of its own. |
@@ -1032,7 +1053,7 @@ The library may ship, on each request, only the translation keys statically refe
 ### Requirements
 
 - The library must expose a Vite plugin via the `./vite` subpath export.
-- The plugin must statically scan each SvelteKit route — `+page.svelte`, its layouts and error boundaries, their universal loads, and their transitive imports — for `t()` calls at build/dev time, including member calls (`i18n.t('...')`), calls through a `translator()`, and names `t` or `translator` are given by import aliases, renamed re-exports or renamed destructuring in any scanned file. Dynamic `import()` must be followed in scripts and markup; `import.meta.glob` must count as a dynamic key. Remote function modules (`*.remote.ts`) run on the server and must not be scanned, and neither must the locale files. A comment inside an import list must not hide the import or the names it binds.
+- The plugin must statically scan each SvelteKit route — `+page.svelte`, its layouts and error boundaries, their universal loads, and their transitive imports — for `t()` calls at build/dev time, including member calls (`i18n.t('...')`), calls through a `translator()`, and names `t` or `translator` are given by import aliases, renamed re-exports or renamed destructuring in any scanned file. Dynamic `import()` must be followed in scripts and markup; `import.meta.glob` must count as a dynamic key. The `key` of a `<T>` must be read as the first argument of a `t()` call, under the names `T` is given, and a `T` of another package must not count. Remote function modules (`*.remote.ts`) run on the server and must not be scanned, and neither must the locale files. A comment inside an import list must not hide the import or the names it binds.
 - The plugin must produce a per-route manifest keyed by `event.route.id`, mapping each route to the set of dotted keys referenced from that route's component tree.
 - Installing the plugin must not require additional wiring in `hooks.server.ts`. The consumer's `createI18nHandle()` call with no arguments must automatically pick up the manifest.
 - Consumers must be able to override or supply their own manifest by passing `keyManifest` to `createI18nHandle()`.

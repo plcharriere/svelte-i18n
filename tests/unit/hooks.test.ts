@@ -515,6 +515,16 @@ describe('createI18nHandle — cookie mode', () => {
 		expect(set[0].opts.httpOnly).toBe(false);
 	});
 
+	it('gives the cookie the attributes of cookieOptions', async () => {
+		const cookieOptions = { path: '/app', domain: 'example.com', sameSite: 'strict', maxAge: 60 } as const;
+		setCurrentConfig(normalizeConfig({ mode: 'cookie', cookieOptions, locales: { en: {}, fr: {} } }));
+		const event = makeEvent('http://x/about?lang=fr');
+		await callHandle(event);
+		const [set] = (event.cookies as unknown as { __set: Array<{ opts: object }> }).__set;
+		expect(set.opts).toEqual({ ...cookieOptions, httpOnly: false });
+		setCookieConfig();
+	});
+
 	it('uses the default locale while prerendering, where url.searchParams throws', async () => {
 		setCookieConfig();
 		const event = makeEvent('http://x/about');
@@ -678,8 +688,11 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		// combination for the life of the process (about 75 bytes per key each).
 		const first = await visit(0);
 		for (let i = 1; i < 500; i++) await visit(i);
-		expect(await visit(0)).toBe(first); // still held: used recently enough
-		for (let i = 500; i < 3000; i++) await visit(i);
+		expect(await visit(0)).toBe(first);
+		// The thousand and first one takes the place of `/r1`: `/r0` was used since.
+		for (let i = 500; i <= 1000; i++) await visit(i);
+		expect(await visit(0)).toBe(first);
+		for (let i = 1001; i < 3000; i++) await visit(i);
 		const again = await visit(0);
 		expect(again).not.toBe(first); // dropped since, and built again on demand
 		expect(again).toEqual(first);
@@ -960,6 +973,25 @@ describe('createI18nHandle — redirects keep the active locale (path mode)', ()
 			{ action: true }
 		);
 		expect((await action.json()).location).toBe('/fr/login');
+	});
+
+	it('links to the other languages on localhost when the request came from there', async () => {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'domain',
+				locales: { en: { domains: ['example.com'] }, fr: { domains: ['example.fr'] } }
+			})
+		);
+		const link = async (url: string) => {
+			let out = '';
+			await createI18nHandle()({
+				event: makeEvent(url),
+				resolve: (async () => ((out = localizeHref('/about', 'en')), new Response())) as never
+			});
+			return out;
+		};
+		expect(await link('http://fr.localhost:5173/')).toBe('//en.localhost:5173/about');
+		expect(await link('https://example.fr/')).toBe('//example.com/about');
 	});
 
 	it('gives localizeHref() the page that resolve() made its href relative to', async () => {

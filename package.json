@@ -27,6 +27,7 @@
 	"type": "module",
 	"files": [
 		"dist",
+		"CHANGELOG.md",
 		"!dist/**/*.test.*",
 		"!dist/**/*.spec.*"
 	],
@@ -72,6 +73,7 @@
 		"svelte": "^5.57.1"
 	},
 	"dependencies": {
+		"esm-env": "^1.2.2",
 		"intl-messageformat": "^12.2.0"
 	},
 	"pnpm": {

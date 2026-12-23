@@ -162,12 +162,12 @@ export function localizeLink(
 	const [path, suffix] = splitHref(value);
 	if (config.base && !isUnderBase(path, config.base)) return undefined; // not the app's
 	const existing = extractPathLocale(path, config).code;
-	// Ours: as we wrote it, or reset to the original by hydration.
-	if (original !== null && (value === written || value === original)) {
+	if (original !== null && value === written) {
 		const target = localizeHref(original, code, config);
 		return { value: target, original: target === original ? null : original };
 	}
 	if (existing) return { value, original: null };
+	// A link to localize: a new one, or one that hydration or the app reset to its original.
 	const target = localizePath(path, code, config) + suffix;
 	return { value: target, original: target === value ? null : value };
 }

@@ -2,12 +2,12 @@ import type { I18nPageData, LocaleCode } from './types.ts';
 
 type Accessor = () => LocaleCode | undefined;
 type PageAccessor = () => I18nPageData | undefined;
-type PathAccessor = () => string | undefined;
+type RequestAccessor = () => { path: string; host: string } | undefined;
 
 let clientAccessor: Accessor | null = null;
 let serverAccessor: Accessor | null = null;
 let clientPage: PageAccessor | null = null;
-let serverPath: PathAccessor | null = null;
+let serverRequest: RequestAccessor | null = null;
 
 export function setClientLocaleAccessor(fn: Accessor): void {
 	clientAccessor = fn;
@@ -17,15 +17,20 @@ export function setServerLocaleAccessor(fn: Accessor): void {
 	serverAccessor = fn;
 }
 
-/** Server only: how to read the URL path of the request being handled. */
-export function setServerPathAccessor(fn: PathAccessor): void {
-	serverPath = fn;
+/** Server only: how to read the URL of the request being handled. */
+export function setServerRequestAccessor(fn: RequestAccessor): void {
+	serverRequest = fn;
 }
 
 /** On the server, the URL path of the request being handled, which SvelteKit's `resolve()` makes
  *  its results relative to; `undefined` in the browser, where they are absolute. */
 export function getRequestPath(): string | undefined {
-	return serverPath?.();
+	return serverRequest?.()?.path;
+}
+
+/** The host of the page, or, on the server, of the request being handled. */
+export function getCurrentHost(): string | undefined {
+	return typeof window === 'undefined' ? serverRequest?.()?.host : window.location.host;
 }
 
 /** Browser only: how to read the rendered page's i18n data (`page.data.i18n`), reactively. */

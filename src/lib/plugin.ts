@@ -2,8 +2,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Logger, Plugin, ResolvedConfig, ViteDevServer } from 'vite';
+import type { AppTexts } from './check.ts';
 import type { I18nKeyManifest } from './hooks.ts';
 import { ALL_KEYS } from './prune.ts';
+import { PACKAGE_NAME, runFile } from './run-file.ts';
 import {
 	collectNames,
 	readSource,
@@ -36,6 +38,12 @@ export interface SvelteI18nPluginOptions {
 	 * public, for anyone who has their URL.
 	 */
 	localeAssets?: boolean;
+	/**
+	 * Compare the locales during the build, and report missing texts, messages that can't be read, and
+	 * params or tags that the default locale doesn't have. `'error'` makes the build fail on them,
+	 * `false` turns the check off. Defaults to `true`.
+	 */
+	check?: boolean | 'error';
 }
 
 export type { I18nKeyManifest } from './hooks.ts';
@@ -51,7 +59,6 @@ const REMOTE_FILE_RE = /\.remote\.(?:ts|js)$/;
 // This library's own files (a checkout that imports them as sources, like its demo): their code
 // passes `t` around, and their comments show calls.
 const OWN_DIR = dirname(fileURLToPath(import.meta.url));
-const PACKAGE_NAME = '@plcharriere/svelte-i18n';
 
 // What the config's locale files are in the browser build (see `clientLocales`).
 const NO_LOCALE_ID = '\0svelte-i18n:no-locale';
@@ -63,9 +70,8 @@ const NO_LOCALE_ERROR =
 // replaces a file is JavaScript, and Vite goes by the end of the name: `fr.json` would be parsed.
 const LOCALE_ASSET_PREFIX = '\0svelte-i18n:locale-asset:';
 const LOCALE_ASSET_SUFFIX = '.js';
-// What locale files import from this library when they run during the build. The library itself
-// needs SvelteKit's runtime, which isn't there; in production these two return what they're given.
-const AUTHORING_ID = '\0svelte-i18n:authoring';
+// What locale files import from this library when `localeAssets` runs them. In production these two
+// return what they're given.
 const AUTHORING_CODE = 'export const schema = (texts) => texts;\nexport const typed = (text) => text;\n';
 
 const toPosix = (path: string) => path.replace(/\\/g, '/');
@@ -152,6 +158,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 	const localesDir = opts.localesDir ?? 'src/locales';
 	const clientLocales = opts.clientLocales ?? false;
 	const localeAssets = opts.localeAssets ?? false;
+	const check = opts.check ?? true;
 	let root = process.cwd();
 	let config: ResolvedConfig | undefined;
 	let localesAbs = '';
@@ -162,6 +169,10 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 	const manifestModuleIds = new Set<string>();
 	let localesLeftOut = 0;
 	let localesAsAssets = 0;
+	// The files that call createI18n() and import locales, found while the server is built.
+	const configFiles = new Set<string>();
+	// The keys `<T>` shows, in any route: there, `<` opens a tag.
+	let taggedKeys = new Set<string>();
 
 	// Compared as POSIX paths: Vite hands `handleHotUpdate` normalized (forward-slash) paths, while
 	// `path.resolve` and the watcher give native ones on Windows.
@@ -234,7 +245,8 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			result = scanKeys(
 				source(file),
 				names,
-				(path) => path.startsWith('.') && isLocaleFile(resolve(dirname(file), path))
+				(path) => path.startsWith('.') && isLocaleFile(resolve(dirname(file), path)),
+				(module) => module !== PACKAGE_NAME && !module.startsWith('.') && !resolveImport(file, module)
 			);
 			scans.set(file, result);
 		}
@@ -392,19 +404,21 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		}
 
 		const nextNames = collectNames([...reachable].map(source));
-		if ((['t', 'translator', 'instance'] as const).some((k) => !sameSet(names[k], nextNames[k]))) {
+		if ((['t', 'translator', 'T', 'instance'] as const).some((k) => !sameSet(names[k], nextNames[k]))) {
 			names = nextNames;
 			scans.clear();
 		}
 
+		taggedKeys = new Set();
 		const keysOf = (files: string[]): string[] => {
 			const keys = new Set<string>();
 			const seen = new Set<string>();
 			const collect = (file: string): void => {
 				if (seen.has(file)) return;
 				seen.add(file);
-				const { keys: own, dynamic } = scan(file);
+				const { keys: own, tagged, dynamic } = scan(file);
 				for (const k of own) keys.add(k);
+				for (const k of tagged) taggedKeys.add(k);
 				if (dynamic.length > 0) {
 					keys.add(ALL_KEYS);
 					reportDynamic(file, dynamic);
@@ -437,43 +451,40 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		}
 	}
 
-	/**
-	 * Run a locale file and return its texts, with the files it ran. It runs on its own, not through
-	 * the app's Vite plugins: SvelteKit's modules don't work outside the app.
-	 */
-	async function readLocale(file: string): Promise<{ texts: unknown; files: string[] }> {
-		const { runnerImport } = await import('vite');
-		// Vite reads no .env file here: give the app's variables, or they'd be missing from the texts.
-		const env = Object.entries(config?.env ?? {}).map(([name, value]) => [
-			`import.meta.env.${name}`,
-			JSON.stringify(value)
-		]);
-		const { module, dependencies } = await runnerImport<Record<string, unknown>>(file, {
-			root,
-			mode: config?.mode,
-			define: { ...config?.define, ...Object.fromEntries(env) },
-			logLevel: 'error',
-			// An alias, since Vite has Node import installed packages without asking the plugins.
-			resolve: { alias: [{ find: new RegExp(`^${PACKAGE_NAME}$`), replacement: AUTHORING_ID }] },
-			plugins: [
-				{
-					name: 'svelte-i18n:locale',
-					enforce: 'pre',
-					resolveId(id, importer) {
-						if (id === AUTHORING_ID) return id;
-						if (!importer) return undefined;
-						// The app's own `#` imports and aliases, and this library as sources (its demo).
-						const target = resolveImport(importer.split('?')[0], id);
-						return target && dirname(target) === OWN_DIR ? AUTHORING_ID : target;
-					},
-					load: (id) => (id === AUTHORING_ID ? AUTHORING_CODE : undefined)
-				}
-			]
-		});
-		return {
-			texts: 'default' in module ? module.default : { ...module },
-			files: dependencies.filter((path) => path && !path.startsWith('\0'))
+	/** How to run one of the app's files during the build. */
+	const runOptions = () => ({
+		root,
+		config,
+		resolveImport,
+		isLibrary: (file: string) => dirname(file) === OWN_DIR
+	});
+
+	/** Compare the texts of the locales, and report what a visitor would notice. */
+	async function checkTranslations(): Promise<void> {
+		const { compareTexts, loadTexts } = await import('./check.ts');
+		const report = (lines: string[], failing: boolean) => {
+			const message = `[svelte-i18n] ${lines.join('\n  ')}`;
+			if (failing && check === 'error') throw new Error(message);
+			logger.warn(`${message}\n  Turn this check off with \`svelteI18n({ check: false })\`.`);
 		};
+		for (const file of configFiles) {
+			const name = toPosix(relative(root, file));
+			let apps: AppTexts[];
+			try {
+				apps = await loadTexts(file, runOptions());
+			} catch (error) {
+				report([`The translations weren't checked: ${name} can't run on its own.`, (error as Error).message], true);
+				continue;
+			}
+			for (const app of apps) {
+				const problems = compareTexts(app, taggedKeys);
+				if (problems.length === 0) continue;
+				report(
+					[`Translations to check in ${name}:`, ...problems.map(({ text }) => text)],
+					problems.some(({ minor }) => !minor)
+				);
+			}
+		}
 	}
 
 	/** Write a locale file's texts as JSON, for Vite to make a static asset of. */
@@ -616,6 +627,9 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			async handler(id, importer, options) {
 				if (server || options.kind !== 'dynamic-import' || !importer) return undefined;
 				const { name } = this.environment;
+				if (name === 'ssr' && check && !configFiles.has(importer) && callsCreateI18n(importer)) {
+					configFiles.add(importer);
+				}
 				const leaveOut = name === 'client' && !clientLocales;
 				if (!leaveOut && !(name === 'ssr' && localeAssets)) return undefined;
 				const target = await this.resolve(id, importer, { ...options, skipSelf: true });
@@ -630,7 +644,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			}
 		},
 
-		buildEnd(error) {
+		async buildEnd(error) {
 			if (error || server) return;
 			if (localeAssets && this.environment?.name === 'ssr') {
 				if (localesAsAssets === 0) {
@@ -643,6 +657,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 				}
 				localesAsAssets = 0;
 			}
+			if (this.environment?.name === 'ssr') await checkTranslations();
 			if (clientLocales || this.environment?.name !== 'client') return;
 			if (localesLeftOut === 0) {
 				logger.warn(
@@ -661,9 +676,9 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			const file = id.slice(LOCALE_ASSET_PREFIX.length, -LOCALE_ASSET_SUFFIX.length);
 			let asset: string;
 			try {
-				const { texts, files } = await readLocale(file);
+				const { module, files } = await runFile(file, { ...runOptions(), library: AUTHORING_CODE });
 				for (const path of [file, ...files]) this.addWatchFile(path);
-				asset = writeLocaleAsset(file, texts);
+				asset = writeLocaleAsset(file, 'default' in module ? module.default : { ...module });
 			} catch (error) {
 				throw new Error(
 					`[svelte-i18n] \`localeAssets\` couldn't run ${toPosix(relative(root, file))} during the build. ` +

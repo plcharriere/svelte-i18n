@@ -4,6 +4,7 @@
 import { resolve } from '$app/paths';
 import { intlLocale } from './intl-locale.ts';
 import type {
+	CookieOptions,
 	I18nConfig,
 	LocaleCode,
 	LocaleDefinition,
@@ -102,6 +103,7 @@ export function normalizeConfig<L extends LocalesMap>(
 		loaders,
 		strict: !!config.strict,
 		cookieName: config.cookieName ?? 'locale',
+		cookieOptions: checkCookieOptions(config.cookieOptions),
 		domainFallback: config.domainFallback ?? 'default',
 		seo: config.seo !== false,
 		seoOrigin: seo.origin === undefined ? undefined : checkOrigin(seo.origin),
@@ -126,6 +128,23 @@ function checkDomain(domain: string, code: LocaleCode): string {
 		);
 	}
 	return url.host.replace(/:443$/, '');
+}
+
+function checkCookieOptions(options: CookieOptions = {}): ResolvedI18nConfig['cookieOptions'] {
+	const { path = '/', domain, sameSite = 'lax', maxAge = 60 * 60 * 24 * 365 } = options;
+	const valid = {
+		path: /^\/[^;\s]*$/.test(path),
+		domain: domain === undefined || /^[^;:/\s]+$/.test(domain),
+		sameSite: ['lax', 'strict', 'none'].includes(sameSite),
+		maxAge: Number.isInteger(maxAge)
+	};
+	for (const [name, ok] of Object.entries(valid)) {
+		if (!ok) {
+			const value = JSON.stringify(options[name as keyof CookieOptions]);
+			throw new Error(`[svelte-i18n] cookieOptions.${name} can't be ${value}.`);
+		}
+	}
+	return { path, domain, sameSite, maxAge };
 }
 
 function checkOrigin(origin: string): string {

@@ -202,6 +202,44 @@ describe('domain ownership with inherited domains', () => {
 	});
 });
 
+describe('domain mode on localhost', () => {
+	const cfg = normalizeConfig({
+		mode: 'domain',
+		defaultLocale: 'en',
+		domainFallback: '404',
+		locales: {
+			en: { domains: ['example.com'] },
+			'en-GB': { parent: 'en' },
+			fr: { domains: ['example.fr', 'localhost:5174'] },
+			'pt-BR': { domains: ['example.com.br'] }
+		}
+	});
+	const at = (host: string) => resolveDomainLocale(new URL(`http://${host}/`), cfg);
+
+	it('gives each locale its own host, on any port, without configuration', () => {
+		expect(at('en.localhost:5173')).toBe('en');
+		expect(at('fr.localhost')).toBe('fr');
+		expect(at('pt-BR.localhost:4173')).toBe('pt-BR');
+		expect(at('en-gb.localhost:4173')).toBe('en-GB');
+	});
+
+	it('leaves the rest to the configuration', () => {
+		for (const host of ['localhost:5173', 'xx.localhost', 'a.fr.localhost', 'fr.localhost.example.com', 'constructor.localhost']) {
+			expect(at(host), host).toBeNull();
+		}
+		expect(at('localhost:5174')).toBe('fr');
+	});
+
+	it('stays on localhost, and on its port, when switching from there', () => {
+		expect(domainForLocale('fr', cfg, 'localhost:5173')).toBe('fr.localhost:5173');
+		expect(domainForLocale('fr', cfg, 'en.localhost:5174')).toBe('localhost:5174');
+		expect(domainForLocale('pt-BR', cfg, 'EN.localhost')).toBe('pt-br.localhost');
+		expect(domainForLocale('fr', cfg, 'example.com')).toBe('example.fr');
+		// No domain of its own: the switch wouldn't work in production either.
+		expect(domainForLocale('en-GB', cfg, 'localhost:5173')).toBeUndefined();
+	});
+});
+
 describe('Object.prototype keys are not locales', () => {
 	const cookieCfg = normalizeConfig({ mode: 'cookie', defaultLocale: 'en', locales: { en: {}, fr: {} } });
 	const evt = (url: string, cookie?: string) =>

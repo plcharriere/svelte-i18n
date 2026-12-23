@@ -197,10 +197,21 @@ describe('setLocale() — the cookie', () => {
 			vi.stubGlobal('window', { location: { href, protocol } });
 			vi.stubGlobal('document', doc);
 			await setLocale('fr');
-			expect(doc.cookie).toMatch(/^locale=fr; path=\/; max-age=31536000; SameSite=Lax/);
+			expect(doc.cookie).toMatch(/^locale=fr; path=\/; max-age=31536000; SameSite=lax/);
 			expect(doc.cookie.endsWith('; Secure'), href).toBe(secure);
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it('takes its attributes from cookieOptions', async () => {
+		const cookieOptions = { path: '/app', domain: 'example.com', sameSite: 'none', maxAge: 60 } as const;
+		setCurrentConfig(normalizeConfig({ mode: 'cookie', cookieOptions, locales: { en: {}, fr: {} } }));
+		const doc = { cookie: '' };
+		vi.stubGlobal('window', { location: { href: 'https://example.com/app', protocol: 'https:' } });
+		vi.stubGlobal('document', doc);
+		await setLocale('fr');
+		expect(doc.cookie).toBe('locale=fr; path=/app; max-age=60; SameSite=none; domain=example.com; Secure');
+		vi.unstubAllGlobals();
 	});
 });
 
@@ -240,11 +251,23 @@ describe('setLocale() — domain mode', () => {
 
 	it("goes to the domain's own port, not the current one", async () => {
 		const { setLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
-		const { location } = setup('localhost:5173');
+		const { location } = setup('example.com:8443');
 		await setLocale('fr');
 		expect(location.href).toBe('https://example.fr/about?x=1');
 		setLoadingLocale(undefined);
 		vi.unstubAllGlobals();
+	});
+
+	it('stays on localhost, on the same port', async () => {
+		const { setLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
+		for (const host of ['localhost:5173', 'en.localhost:5173']) {
+			const { location } = setup(host);
+			expect(localizeHref('/cart', 'fr')).toBe('//fr.localhost:5173/cart');
+			await setLocale('fr');
+			expect(location.href).toBe('https://fr.localhost:5173/about?x=1');
+			setLoadingLocale(undefined);
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("does nothing on a host that is already the locale's", async () => {

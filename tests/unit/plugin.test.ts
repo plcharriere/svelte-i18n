@@ -1192,6 +1192,91 @@ describe('svelteI18n plugin — localeAssets', () => {
 	});
 });
 
+describe('svelteI18n plugin — the check of the translations', () => {
+	const PACKAGE = '@plcharriere/svelte-i18n';
+	const locales = "en: { load: () => import('./locales/en') }, fr: { load: async () => import('./locales/fr') }";
+
+	/** Build the server as Vite does, as far as this plugin sees it. Returns what it logs. */
+	async function build(options: Parameters<typeof svelteI18n>[0] = {}, importers = ['src/i18n.ts']) {
+		const warnings: string[] = [];
+		const plugin = svelteI18n(options);
+		(plugin.configResolved as (cfg: unknown) => void)({ root, logger: { warn: (m: string) => warnings.push(m) } });
+		(plugin.buildStart as Function).call({ environment: { name: 'ssr' } });
+		for (const importer of importers) {
+			await (plugin.resolveId as unknown as { handler: Function }).handler.call(
+				{ environment: { name: 'ssr' }, resolve: async () => null },
+				'./locales/fr',
+				join(root, importer),
+				{ kind: 'dynamic-import' }
+			);
+		}
+		await (plugin.buildEnd as Function).call({ environment: { name: 'ssr' } });
+		return warnings;
+	}
+
+	beforeEach(() => {
+		file('src/i18n.ts', `import { createI18n } from '${PACKAGE}';\nexport const { t, T } = createI18n({ locales: { ${locales} } });`);
+		file(
+			'src/locales/en.ts',
+			`import { schema, typed } from '${PACKAGE}';\nexport default schema({ n: typed<{ n: number }>('{n}'), rich: '<terms>x</terms>' });`
+		);
+		file('src/locales/fr.ts', "export default { n: '{m}', rich: '<termes>x</termes>' };");
+		file('src/routes/+page.svelte', "<script>import { T } from '../i18n';</script><T key=\"rich\" />");
+	});
+
+	it('reports by default, once, and fails the build only when asked', async () => {
+		const problems = [
+			"  fr: n uses {m}, which en doesn't, and not {n}",
+			"  fr: rich uses <termes>, which en doesn't, and not <terms>"
+		].join('\n');
+		expect(await build()).toEqual([
+			`[svelte-i18n] Translations to check in src/i18n.ts:\n${problems}\n` +
+				'  Turn this check off with `svelteI18n({ check: false })`.'
+		]);
+		await expect(build({ check: 'error' })).rejects.toThrow(problems);
+		expect(await build({ check: false })).toEqual([]);
+	});
+
+	it('is silent when all is well, or when only details differ and errors were asked for', async () => {
+		file('src/locales/fr.ts', "export default { n: 'un', rich: '<terms>y</terms>' };");
+		expect(await build({ check: 'error' })).toEqual([expect.stringContaining('fr: n leaves out {n}')]);
+		file('src/locales/fr.ts', "export default { n: '{n} !', rich: '<terms>y</terms>' };");
+		expect(await build({ check: 'error' })).toEqual([]);
+		// Not a file that calls createI18n().
+		file('src/other.ts', "import('./locales/fr');");
+		file('src/locales/fr.ts', 'export default {};');
+		expect(await build({}, ['src/other.ts'])).toEqual([]);
+	});
+
+	it("runs a config that imports SvelteKit's modules, components and the rest of this library", async () => {
+		file('src/routes/Flag.svelte', '<p>flag</p>');
+		file('src/lib/codes.ts', "export const DEFAULT = 'en';");
+		file(
+			'src/i18n.ts',
+			[
+				`import { createI18n, setLocale } from '${PACKAGE}';`,
+				`import { createI18nHandle } from '${PACKAGE}/server';`,
+				"import { dev } from '$app/environment';",
+				"import { PUBLIC_ORIGIN } from '$env/static/public';",
+				"import Flag from './routes/Flag.svelte';",
+				"import { DEFAULT } from '#lib/codes';",
+				`export const i18n = createI18n({ defaultLocale: DEFAULT, strict: dev, seo: { origin: PUBLIC_ORIGIN }, locales: { ${locales} } });`,
+				"export const title = i18n.t('n');",
+				'export { Flag, setLocale, createI18nHandle };'
+			].join('\n')
+		);
+		expect(await build()).toEqual([expect.stringContaining('fr: n uses {m}')]);
+	});
+
+	it("says so when it can't run the config", async () => {
+		file('src/i18n.ts', "import { createI18n } from 'nowhere'; createI18n({}); import('./locales/fr');");
+		const [message, ...others] = await build();
+		expect(message).toMatch(/^\[svelte-i18n\] The translations weren't checked: src\/i18n\.ts can't run on its own\.\n  .*nowhere/);
+		expect(others).toEqual([]);
+		await expect(build({ check: 'error' })).rejects.toThrow("weren't checked");
+	});
+});
+
 describe('svelteI18n plugin — comments inside import lists', () => {
 	it('follows an import whose braces hold a comment with an apostrophe or a semicolon', () => {
 		file(

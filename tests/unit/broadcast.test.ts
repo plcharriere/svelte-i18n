@@ -74,6 +74,7 @@ function makeConfig(
 		loaders: {},
 		strict: false,
 		cookieName: 'locale',
+		cookieOptions: { path: '/', sameSite: 'lax' as const, maxAge: 60 },
 		domainFallback: 'default' as const,
 		seo: true,
 		seoKeepParams: [],
