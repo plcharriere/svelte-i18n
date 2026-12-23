@@ -72,7 +72,7 @@
 		"svelte": "^5.57.1"
 	},
 	"dependencies": {
-		"intl-messageformat": "^11.2.3"
+		"intl-messageformat": "^12.2.0"
 	},
 	"pnpm": {
 		"onlyBuiltDependencies": [
@@ -80,18 +80,18 @@
 		]
 	},
 	"devDependencies": {
-		"@sveltejs/adapter-cloudflare": "^8.0.2",
-		"@sveltejs/kit": "^3.2.0",
-		"@sveltejs/package": "^3.0.2",
+		"@sveltejs/adapter-cloudflare": "^9.0.0",
+		"@sveltejs/kit": "^3.4.0",
+		"@sveltejs/package": "^3.0.3",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
-		"@types/node": "^25.6.0",
-		"happy-dom": "^20.14.6",
+		"@types/node": "^26.6.6",
+		"happy-dom": "^21.0.4",
 		"publint": "^0.3.25",
-		"svelte": "^5.57.3",
+		"svelte": "^5.58.0",
 		"svelte-check": "^4.7.8",
 		"typescript": "^6.0.3",
 		"vite": "^8.3.8",
-		"vitest": "^4.1.12",
-		"wrangler": "^4.161.0"
+		"vitest": "^5.1.1",
+		"wrangler": "^4.165.0"
 	}
 }

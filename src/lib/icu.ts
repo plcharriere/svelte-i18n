@@ -40,8 +40,9 @@ function shared<A extends unknown[], T extends Intl.NumberFormat | Intl.DateTime
 	};
 }
 const formatters: Formatters = {
-	getNumberFormat: shared('n', (locales?: string | string[], options?: Intl.NumberFormatOptions) =>
-		new Intl.NumberFormat(locales, options)
+	// intl-messageformat types these options itself, slightly wider than TypeScript's `Intl` ones.
+	getNumberFormat: shared('n', (...args: Parameters<Formatters['getNumberFormat']>) =>
+		new Intl.NumberFormat(...(args as ConstructorParameters<typeof Intl.NumberFormat>))
 	),
 	getDateTimeFormat: shared('d', (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) =>
 		new Intl.DateTimeFormat(...args)
