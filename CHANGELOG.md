@@ -10,7 +10,7 @@ Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay o
 - **The Vite plugin keeps the full locale files out of the browser build.** Browser code that calls `loadDictionary()` or `loadChain()` needs `svelteI18n({ clientLocales: true })`.
 - **More routes may ship every key.** A `t` the scanner can't follow (`keys.map(t)`, `<Child {t} />`, an `import()` whose module isn't a plain string) used to lose its keys silently. Its routes now ship everything, and the build says where.
 - `setLocale()` keeps the scroll position and focus.
-- A `parent` that isn't in `locales` throws at setup, and so does an invalid locale code (`zh_TW`) with `strict: true`.
+- A `parent` that isn't in `locales` throws at setup, and so do a `domains` entry that isn't a host (`https://example.fr`) in domain mode, and an invalid locale code (`zh_TW`) with `strict: true`.
 - In cookie mode, pages are sent with `Vary: Cookie`.
 - In the browser, `getCachedDictionary()` no longer returns the current page's dictionaries.
 - The setup of `+layout.server.ts` got shorter: `export const load = (event) => ({ i18n: getI18nPageData(event) });`. The previous one still works.
@@ -30,10 +30,11 @@ Requires **SvelteKit 3** and **Svelte 5.57.1** or later. For SvelteKit 2, stay o
 ### Fixed
 
 - **Locale lost** on redirects from enhanced forms and data requests, on `redirect(303, resolve('/x'))`, on redirects thrown by a later handle, and on links to another locale built with `resolve()`.
-- **Links** rendered or updated after hydration weren't localized. An `href` set later to another locale's URL was sent back to the active one.
+- **Links** rendered or updated after hydration weren't localized, nor was a button's `formaction`. An `href` set later to another locale's URL was sent back to the active one.
 - **Empty translations** after a client navigation with Svelte's async mode.
 - **Scanner:** keys lost through aliases, barrels, `#` imports, comments in import lists, ternaries, optional calls and more.
 - **Prerendering** in cookie mode crashed.
+- **Cookie mode:** `setLocale()` dropped the cookie's `Secure` flag over https.
 - **Messages:** a parameter used only in a branch that isn't shown was reported as missing. A missing or `null` date showed 1970. Inherited messages now format with the variant's own rules.
 - **SEO URLs** carried the `#hash`, and the request's port in domain mode. `hreflang` and `<html lang>` are always valid language tags.
 - **HTML rewrite:** text inside other attributes, scripts and comments was rewritten. It now agrees with browsers' own parsing.

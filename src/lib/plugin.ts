@@ -17,8 +17,8 @@ import {
 export interface SvelteI18nPluginOptions {
 	/** Route root. Defaults to `src/routes`. */
 	routesDir?: string;
-	/** Locale source directory — changes trigger dictionary cache reset +
-	 * live dict swap for translation strings. Defaults to `src/locales`. */
+	/** Locale files directory: editing one refreshes the texts of the open page, and the ones your
+	 * config loads are left out of the browser build. Defaults to `src/locales`. */
 	localesDir?: string;
 	/** Extra aliases for import resolution. The app's `#` subpath imports (`#lib`) and Vite's
 	 * aliases are already followed. */

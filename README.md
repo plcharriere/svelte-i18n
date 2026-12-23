@@ -46,6 +46,8 @@ export default schema({
 });
 ```
 
+Write one file per locale: here `en.ts`, `fr.ts`, `en-GB.ts` and `ar.ts`, all with the same keys. A variant such as `en-GB` only needs the texts that differ from its parent's: `export default schema({ nav: { about: 'About us' } })`, or even `schema({})`.
+
 ### 2. Register your locales
 
 ```ts
@@ -54,6 +56,7 @@ import { createI18n } from '@plcharriere/svelte-i18n';
 
 export const {
   t,
+  translator,
   setLocale,
   getCurrentLocale,
   getDefaultLocale,
@@ -78,6 +81,7 @@ export const {
     },
     'en-GB': {
       label: 'English (UK)',
+      nativeLabel: 'English (UK)',
       parent: 'en',
       load: () => import('./locales/en-GB')
     },
@@ -168,6 +172,8 @@ export const load = (event) => ({ i18n: getI18nPageData(event) });
 <script>
   import { I18n } from '@plcharriere/svelte-i18n';
   import { t, setLocale, getLocales } from '../i18n';
+
+  let { children } = $props();
 </script>
 
 <I18n />
@@ -177,6 +183,8 @@ export const load = (event) => ({ i18n: getI18nPageData(event) });
 {#each getLocales() as locale (locale.code)}
   <button onclick={() => setLocale(locale.code)}>{locale.nativeLabel}</button>
 {/each}
+
+{@render children()}
 ```
 
 Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-navigates, `<html lang dir>` tracks the active locale.
@@ -231,7 +239,7 @@ The locale is the first URL segment: `/en/about`, `/fr/about`. The default langu
 
 - **Best for:** SEO-critical sites — each translation has a distinct, crawlable URL.
 - **Switching:** `setLocale('fr')` client-navigates to the equivalent `/fr/...` URL: no full reload, and the scroll position and focus are kept.
-- **Internal links:** write `<a href="/about">` as-is. The library rewrites unprefixed internal `<a>` hrefs and `<form action>`s to carry the active locale — in the SSR HTML, and in the DOM after a client-side switch and as links are rendered or updated (`{#if}` blocks, lists, reactive hrefs). So crawlers, hover previews, copy-link, middle-click and SvelteKit's preloading all see `/fr/about`, and a click keeps its `data-sveltekit-*` options. Default-locale pages stay unprefixed. Rewritten elements get a `data-i18n-href` / `data-i18n-action` attribute holding the original value.
+- **Internal links:** write `<a href="/about">` as-is. The library rewrites unprefixed internal `<a>` hrefs, `<form action>`s and buttons' `formaction`s to carry the active locale — in the SSR HTML, and in the DOM after a client-side switch and as links are rendered or updated (`{#if}` blocks, lists, reactive hrefs). So crawlers, hover previews, copy-link, middle-click and SvelteKit's preloading all see `/fr/about`, and a click keeps its `data-sveltekit-*` options. Default-locale pages stay unprefixed. Rewritten elements get a `data-i18n-href` / `data-i18n-action` / `data-i18n-formaction` attribute holding the original value.
   - Links that already name a locale (`<a href="/es/about">` in a language switcher) are left alone. To link to the default locale from another one, name it too: `localizeHref('/about', 'en')` gives `/en/about`, which redirects to `/about` (unless `defaultLocalePath` is `'404'`; then switch with `setLocale`).
   - So are anchors with `download` or `rel="external"`: they point at static files or other apps, which no locale prefix serves.
   - Other tags (`<link>`, `<area>`…) are never touched, nor is an `<a>` written inside a `<script>`, a `<style>`, a `<textarea>` or a comment.
@@ -263,7 +271,7 @@ URLs stay the same across locales (`/about`). The active locale is read from a c
 
 ### `domain`
 
-The locale is picked by `event.url.host`. Each language declares one or more `domains: ['example.fr', 'fr.example.com']`.
+The locale is picked by `event.url.host`. Each language declares one or more `domains: ['example.fr', 'fr.example.com']`: hosts, without `https://` or a path, and with the port when it isn't the default one (`'fr.localhost:5173'`). Anything else throws at setup.
 
 - **Best for:** multi-region deployments where each language lives on its own domain or subdomain.
 - **Switching:** `setLocale('fr')` navigates to the configured domain for `fr`, unless the current host is already one of its domains. Unmapped hosts fall back to the default (or 404, see `domainFallback`).
@@ -284,8 +292,9 @@ createI18n({
   seo: true,                 // `false` to suppress getSeoLinks() output, or options:
                              // { origin: 'https://example.com', keepParams: ['page'] }
   timeZone: 'Europe/Paris',  // for dates in messages; default: each machine's own
-  warnings: true,            // pass `false` to silence dev warnings (strict still throws);
-                             // each kind is reported once per key, capped at 1,000 keys per process
+  warnings: true,            // pass `false` to silence diagnostics, in development and production
+                             // (strict still throws); each kind is reported once per key, capped at
+                             // 1,000 keys per process
 
   // cookie mode only — cross-tab locale sync via BroadcastChannel
   syncTabs: true,            // disable with `false`
@@ -382,7 +391,7 @@ Svelte 5 flags the broken pattern with a `state_referenced_locally` warning. Lis
 
 ## Details
 
-See [`SPECS.md`](./SPECS.md) for the full specification — requirements, config options and warning codes.
+See [`SPECS.md`](https://github.com/plcharriere/svelte-i18n/blob/main/SPECS.md) for the full specification — requirements, config options and warning codes — and [`CHANGELOG.md`](https://github.com/plcharriere/svelte-i18n/blob/main/CHANGELOG.md) for what changed and how to upgrade.
 
 ## License
 

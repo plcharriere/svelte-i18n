@@ -182,7 +182,7 @@ Requirements for path mode:
 - The canonical public route for the default language may be the unprefixed route.
 - Router integration should support browsing the default language through `/`-based routes without requiring the `/en` prefix.
 - Unsupported language-like prefixes must produce a not found response. The library must not silently strip or remap an unknown prefix, because doing so would mask broken links and produce two URLs (`/xx/about` and `/about`) for the same content.
-- For a non-default locale, root-relative `<a href>` and `<form action>` values without a locale must be localized in the server-rendered HTML, and in the DOM after a client-side switch and whenever links are rendered or updated after hydration, so that a click keeps its `data-sveltekit-*` options and hover, copy-link and preloading see the localized URL. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone, as must anything written inside a `<script>`, a `<style>`, a `<textarea>` or a comment. An anchor that gains `download` or `rel="external"` after it was localized must get its original value back.
+- For a non-default locale, root-relative `<a href>`, `<form action>` and `<button formaction>` / `<input formaction>` values without a locale must be localized in the server-rendered HTML, and in the DOM after a client-side switch and whenever links are rendered or updated after hydration, so that a click keeps its `data-sveltekit-*` options and hover, copy-link and preloading see the localized URL. Values that already name a locale, and anchors with `download` or `rel="external"`, must be left alone, as must anything written inside a `<script>`, a `<style>`, a `<textarea>` or a comment. An anchor that gains `download` or `rel="external"` after it was localized must get its original value back.
 - The library must offer a `goto()` that localizes its URL and is otherwise SvelteKit's: same options, same promise. An unprefixed URL given to SvelteKit's own `goto()` must be re-issued in the active locale when SvelteKit announces it (not during another navigation). Link clicks must not be: links are already localized, so an unprefixed one is deliberate (a link to the default locale). The library must offer `localizeHref(href, locale?)` so callers can localize a URL themselves.
 - Redirects to a root-relative or same-origin path without a locale must keep the active locale, whether returned or thrown by a load, action, endpoint or later handle. So must the relative ones that SvelteKit's `resolve()` gives on the server (`../login` on `/fr/account`).
 - `localizeHref()` must accept what `resolve()` returns on the server, relative to the page being rendered.
@@ -220,6 +220,7 @@ Examples:
 Requirements for domain mode:
 
 - The library must allow mapping domains or subdomains to locales.
+- A domain is a host, with its port when it isn't the default one. In `domain` mode, anything else (`https://example.fr`, `example.fr/`, `*.example.com`) must be rejected at initialization, and hosts must be compared as a request's URL has them: lowercase, in punycode, without a default port.
 - An explicit domain-to-locale mapping must determine the active locale for the request.
 - The base domain may resolve to the default language.
 - Locale resolution in domain mode must happen before rendering localized content.
@@ -505,6 +506,7 @@ The library must expose utilities for reading and changing the active locale.
 - `setLocale(code)` must reject or ignore unknown locale codes.
 - `setLocale(code)` must integrate with the configured routing mode when locale changes affect the URL, cookie, domain, or navigation flow.
 - In `path` mode, `setLocale(code)` must navigate to the equivalent localized route.
+- The cookie `setLocale(code)` writes must be the one the server writes: same name, path and lifetime, and `Secure` over https.
 - In `cookie` mode, `setLocale(code)` must update the locale cookie and refresh route state through SvelteKit navigation or invalidation without a full page reload.
 - In `domain` mode, `setLocale(code)` must navigate to the mapped locale domain.
 - In `domain` mode, if the target locale has no configured domain, `setLocale(code)` must do nothing.
