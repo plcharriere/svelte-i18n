@@ -1,17 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Stub the SvelteKit alias (unresolvable in a plain node vitest env) and the
-// rune-using context module (`$state` needs Svelte compilation). Both stubs
-// are harmless for the two warning branches we're testing — they short-circuit
-// with `return` before ever touching these modules.
+// SvelteKit's navigation, mocked so tests can watch and delay goto().
 vi.mock('$app/navigation', () => ({
 	beforeNavigate: vi.fn(),
 	goto: vi.fn(async () => {}),
 	refreshAll: vi.fn(async () => {})
-}));
-vi.mock('../../src/lib/client.svelte.ts', () => ({
-	setupI18n: () => {},
-	setActiveCode: vi.fn()
 }));
 
 import { setClientLocaleAccessor, setServerLocaleAccessor } from '../../src/lib/active-locale.ts';
@@ -144,31 +137,77 @@ describe('getCurrentLocale / getDefaultLocale / getLocales', () => {
 });
 
 describe('setLocale() — overlapping path-mode switches', () => {
-	it('a slower, earlier switch does not overwrite a later one', async () => {
+	it("a slower, earlier switch does not end a later one's loading state", async () => {
 		setCurrentConfig(
 			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {}, es: {} } })
 		);
 		const nav = await import('$app/navigation');
-		const client = await import('../../src/lib/client.svelte.ts');
-		const { isLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
-		const location = { pathname: '/', search: '', hash: '' };
-		vi.stubGlobal('window', { location });
-		let releaseFirst!: () => void;
-		vi.mocked(nav.goto)
-			.mockImplementationOnce(() => new Promise<void>((r) => (releaseFirst = r)))
-			.mockImplementationOnce(async (target) => {
-				location.pathname = String(target);
-			});
-		vi.mocked(client.setActiveCode).mockClear();
+		const { getLoadingLocale, isLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
+		vi.stubGlobal('window', { location: { pathname: '/about', search: '?q=1', hash: '' } });
+		const release: Array<() => void> = [];
+		vi.mocked(nav.goto).mockClear();
+		vi.mocked(nav.goto).mockImplementation(() => new Promise<void>((r) => release.push(r)));
 
 		const first = setLocale('fr');
-		await setLocale('es');
-		expect(client.setActiveCode).toHaveBeenLastCalledWith('es');
-		expect(isLoadingLocale()).toBe(false);
+		const second = setLocale('es');
+		expect(vi.mocked(nav.goto).mock.calls.map(([target]) => target)).toEqual([
+			'/fr/about?q=1',
+			'/es/about?q=1'
+		]);
+		expect(getLoadingLocale()).toBe('es');
 
-		releaseFirst();
+		// The first navigation settles (superseded): the switch to `es` is still loading.
+		release[0]();
 		await first;
-		expect(client.setActiveCode).toHaveBeenCalledTimes(1);
+		expect(getLoadingLocale()).toBe('es');
+
+		release[1]();
+		await second;
+		expect(isLoadingLocale()).toBe(false);
+		vi.mocked(nav.goto).mockImplementation(async () => {});
+		vi.unstubAllGlobals();
+	});
+});
+
+describe('setLocale() — domain mode', () => {
+	function setup(host: string) {
+		setCurrentConfig(
+			normalizeConfig({
+				mode: 'domain',
+				defaultLocale: 'en',
+				locales: {
+					en: { domains: ['example.com', 'en.example.com'] },
+					fr: { domains: ['example.fr'] }
+				}
+			})
+		);
+		const listeners: Record<string, (event: { persisted: boolean }) => void> = {};
+		const location = { host, href: `https://${host}/about?x=1` };
+		vi.stubGlobal('window', {
+			location,
+			addEventListener: (type: string, fn: (event: { persisted: boolean }) => void) => {
+				listeners[type] = fn;
+			}
+		});
+		return { location, listeners };
+	}
+
+	it("navigates to the locale's domain, and stops loading if the page comes back from the bfcache", async () => {
+		const { isLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
+		const { location, listeners } = setup('example.com');
+		await setLocale('fr');
+		expect(location.href).toBe('https://example.fr/about?x=1');
+		expect(isLoadingLocale('fr')).toBe(true);
+		listeners.pageshow({ persisted: true });
+		expect(isLoadingLocale()).toBe(false);
+		vi.unstubAllGlobals();
+	});
+
+	it("does nothing on a host that is already the locale's", async () => {
+		const { isLoadingLocale } = await import('../../src/lib/loading.svelte.ts');
+		const { location } = setup('en.example.com');
+		await setLocale('en');
+		expect(location.href).toBe('https://en.example.com/about?x=1');
 		expect(isLoadingLocale()).toBe(false);
 		vi.unstubAllGlobals();
 	});

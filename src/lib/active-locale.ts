@@ -29,7 +29,7 @@ export function getActiveLocale(): LocaleCode | undefined {
 	return clientAccessor?.() ?? serverAccessor?.();
 }
 
-/** Client-side, before `<I18n />` has adopted the page's locale (and primed its dictionaries). */
+/** In the browser, while the page data carries no locale yet. */
 export function isClientLocalePending(): boolean {
 	return clientAccessor !== null && clientAccessor() === undefined;
 }

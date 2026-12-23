@@ -51,10 +51,21 @@ describe('normalizeConfig', () => {
 		expect(() =>
 			normalizeConfig({
 				mode: 'path',
+				// @ts-expect-error — also a compile-time error: not one of the codes in `locales`
 				defaultLocale: 'de',
 				locales: { en: {} }
 			})
 		).toThrow(/defaultLocale/);
+	});
+
+	it('rejects a parent that is not in locales', () => {
+		expect(() =>
+			normalizeConfig({ defaultLocale: 'en', locales: { en: {}, 'en-GB': { parent: 'eng' } } })
+		).toThrow(/Locale "en-GB" has parent "eng"/);
+		// `Object.prototype` keys are not locales either.
+		expect(() =>
+			normalizeConfig({ defaultLocale: 'en', locales: { en: {}, 'en-GB': { parent: 'constructor' } } })
+		).toThrow(/parent "constructor"/);
 	});
 
 	it('inherits metadata from parent when missing', () => {

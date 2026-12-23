@@ -206,6 +206,7 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 | `isLoadingLocale(code?)` | Reactive: `true` while a `setLocale` is in flight. With `code`, only `true` while switching to that specific locale. |
 | `getLoadingLocale()` | Reactive: the locale currently being switched to, or `undefined`. |
 | `getSeoLinks({ url?, locale? })` | Canonical / alternates / xDefault. On by default; pass `seo: false` in `createI18n` to disable. |
+| `getRequestLocale(event)` | The locale code of a request, for server code that has the `event` (endpoints, actions, other handles). |
 | `<I18n />` | Mount once in root layout. |
 | `schema()` / `typed<T>()` | Locale-file authoring. |
 | `loadDictionary(code)` / `loadChain(code)` | Advanced: load a locale's dictionary (or its whole fallback chain) into the cache ahead of time. |
@@ -232,6 +233,7 @@ The locale is the first URL segment: `/en/about`, `/fr/about`. The default langu
   - So are anchors with `download` or `rel="external"`: they point at static files or other apps, which no locale prefix serves.
   - Other tags (`<link>`, `<area>`…) are never touched.
 - **Redirects:** `redirect(303, '/login')` from a load, action or endpoint on `/fr/account` lands on `/fr/login`. This covers page responses as well as the JSON redirects SvelteKit sends for client navigations and enhanced forms. Redirects to other origins, or to a path that already names a locale, are kept as-is.
+- **Remote functions:** a `command` or `form` runs in the locale of the page that called it. A `query` doesn't carry its page's URL, so its locale is read from the `Referer` header, and it runs in the default locale when the browser sends none (`Referrer-Policy: no-referrer`). When a query's result depends on the locale, pass the locale as an argument (`getPosts(getCurrentLocale().code)`): that also keeps the results of two locales apart in the browser's cache. A `redirect()` thrown by a remote function is followed in the browser like a `goto('/x')` (see below); to keep the refresh SvelteKit does after a form, localize it on the server: `redirect(303, localizeHref('/login'))`.
 - **Programmatic `goto('/x')`:** it's re-issued as `goto('/fr/x')`, but without your options (`replace`, `reset`, `refreshAll`, `state`). SvelteKit doesn't expose those to `beforeNavigate`, and other `beforeNavigate` callbacks see both navigations. When the options matter, localize the URL yourself: `goto(localizeHref('/x'), { replace: true })`. Link clicks and shallow navigations aren't re-issued: links are already localized, so an unprefixed one is meant that way.
 - **Locale roots** are `/fr`, not `/fr/`, matching SvelteKit's default `trailingSlash: 'never'`. On a site using `trailingSlash = 'always'`, SSR links to `/fr` get one 308 to `/fr/`. SEO links built for a request to `/fr/` keep the slash.
 - **Back/forward** follows the history entry: going back from `/fr/cart` to `/cart` lands on the default-locale page.
@@ -256,7 +258,7 @@ URLs stay the same across locales (`/about`). The active locale is read from a c
 The locale is picked by `event.url.host`. Each language declares one or more `domains: ['example.fr', 'fr.example.com']`.
 
 - **Best for:** multi-region deployments where each language lives on its own domain or subdomain.
-- **Switching:** `setLocale('fr')` navigates to the configured domain for `fr`. Unmapped hosts fall back to the default (or 404, see `domainFallback`).
+- **Switching:** `setLocale('fr')` navigates to the configured domain for `fr`, unless the current host is already one of its domains. Unmapped hosts fall back to the default (or 404, see `domainFallback`).
 - **Variants:** a variant without its own `domains` inherits its parent's list. A host belongs to the locale that declares it (e.g. `en` over an `en-GB` that inherited it), whatever the declaration order. A variant with no domain of its own gets no hreflang alternate, and `setLocale()` to it warns and does nothing.
 
 ## Config options
@@ -264,9 +266,9 @@ The locale is picked by `event.url.host`. Each language declares one or more `do
 ```ts
 createI18n({
   mode: 'path',                  // 'path' | 'cookie' | 'domain' (defaults to 'path')
-  defaultLocale: 'en',
+  defaultLocale: 'en',           // one of the codes in `locales` (type-checked)
   defaultLocalePath: 'redirect', // 'redirect' | 'allow' | '404' — what to do with `/en/...` (path mode)
-  locales: { ... },
+  locales: { ... },              // a `parent` must name another code in `locales`
 
   strict: false,             // throw instead of warn on missing keys / params / fallbacks
   cookieName: 'locale',      // cookie mode only
@@ -303,13 +305,13 @@ That's it. Your existing `hooks.server.ts` stays exactly as it was — `createI1
 
 **Keep the layout load navigation-aware:** each route's keys reach the browser through the root `+layout.server.ts` load, which SvelteKit only re-runs on client navigation if it reads something that changed. `getI18nPageData(event)` reads `url`, so it re-runs. If you build the data yourself from `locals.i18n`, read `url` too (`getSeoLinks({ url })` does, even with `seo: false`). Otherwise the browser keeps the first route's keys.
 
-**What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, their universal loads (`+page.ts`, `+layout.ts`), plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()` (in scripts and in markup), `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `#lib` and the other subpath imports in your `package.json`, and any `alias` entries. `import.meta.glob` isn't expanded: routes that use it ship full dictionaries, with a build warning. Server loads (`+page.server.ts`…) aren't scanned: they translate against the full dictionary on the server.
+**What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, their universal loads (`+page.ts`, `+layout.ts`), plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()` (in scripts and in markup), `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `#lib` and the other subpath imports in your `package.json`, and any `alias` entries. `import.meta.glob` isn't expanded: routes that use it ship full dictionaries, with a build warning. Server loads (`+page.server.ts`…) and remote functions (`*.remote.ts`) aren't scanned: they translate against the full dictionary on the server.
 
 Calls are found through `t`, a member call (`i18n.t(…)`), a `translator()` (`const t = translator(…)`), and any name `t` or `translator` is given anywhere in the app: an import alias (`import { t as tr }`) or a renamed destructuring (`export const { t: translate } = createI18n(…)` in `src/i18n.ts`, called as `translate(…)` elsewhere). What ships depends on the key:
 
 | Call | Ships |
 | --- | --- |
-| `t('cart.title')`, `t("…")`, ``t(`…`)`` | that key |
+| `t('cart.title')`, `t("…")`, ``t(`…`)``, `t('cart.title' as Key)` | that key |
 | ``t(`errors.${code}`)``, `t('errors.' + code)` | every key under `errors.` |
 | `t(key)`, `t(ok ? 'a' : 'b')`, anything else that isn't a plain string | full dictionaries for every route that renders it, with a build warning pointing at the call |
 

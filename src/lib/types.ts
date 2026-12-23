@@ -40,7 +40,8 @@ export type I18nConfig<L extends LocalesMap = LocalesMap> = {
 	 * How the active locale is resolved per request. Defaults to `'path'`.
 	 */
 	mode?: RoutingMode;
-	defaultLocale?: LocaleCode;
+	/** One of the codes in `locales`. Defaults to `'en'`. */
+	defaultLocale?: keyof L & string;
 	/**
 	 * What to do when a request hits the default locale's prefixed path
 	 * (e.g. `/en/about` when the default locale is `en`). Path mode only —

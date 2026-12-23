@@ -45,6 +45,17 @@ function makeEvent(
 	} as unknown as RequestEvent;
 }
 
+/** What SvelteKit does to `event.url` while prerendering (`disable_search`). */
+function disableSearch(url: URL): void {
+	for (const property of ['search', 'searchParams']) {
+		Object.defineProperty(url, property, {
+			get() {
+				throw new Error(`Cannot access url.${property} on a page with prerendering enabled`);
+			}
+		});
+	}
+}
+
 async function callHandle(
 	event: RequestEvent,
 	body = '<!doctype html><html><head></head><body></body></html>'
@@ -116,7 +127,7 @@ describe('createI18nHandle — path mode', () => {
 		const { response, resolveCalled } = await callHandle(event);
 		expect(resolveCalled).toBe(false);
 		expect(response.status).toBe(308);
-		expect(response.headers.get('location')).toBe('http://x/login?/signin');
+		expect(response.headers.get('location')).toBe('/login?/signin');
 	});
 
 	it('301-redirects /en/about → /about by default', async () => {
@@ -125,7 +136,7 @@ describe('createI18nHandle — path mode', () => {
 		const { response, resolveCalled } = await callHandle(event);
 		expect(resolveCalled).toBe(false);
 		expect(response.status).toBe(301);
-		expect(response.headers.get('location')).toBe('http://x/about');
+		expect(response.headers.get('location')).toBe('/about');
 	});
 
 	it('preserves query string on redirect', async () => {
@@ -133,7 +144,7 @@ describe('createI18nHandle — path mode', () => {
 		const event = makeEvent('http://x/en/about?ref=foo');
 		const { response } = await callHandle(event);
 		expect(response.status).toBe(301);
-		expect(response.headers.get('location')).toBe('http://x/about?ref=foo');
+		expect(response.headers.get('location')).toBe('/about?ref=foo');
 	});
 
 	it('redirects /en/ → / (root)', async () => {
@@ -141,7 +152,16 @@ describe('createI18nHandle — path mode', () => {
 		const event = makeEvent('http://x/en/');
 		const { response } = await callHandle(event);
 		expect(response.status).toBe(301);
-		expect(response.headers.get('location')).toBe('http://x/');
+		expect(response.headers.get('location')).toBe('/');
+	});
+
+	it('redirects while prerendering, where SvelteKit makes url.search throw', async () => {
+		setPathConfig();
+		const event = makeEvent('http://x/en/about');
+		disableSearch(event.url);
+		const { response } = await callHandle(event);
+		expect(response.status).toBe(301);
+		expect(response.headers.get('location')).toBe('/about');
 	});
 
 	it('does NOT redirect non-default-locale prefixes', async () => {
@@ -290,6 +310,22 @@ describe('createI18nHandle — path mode', () => {
 		expect(transformedHtml).not.toContain('/en/cart');
 	});
 
+	it("runs a remote query in its page's locale, read from Referer", async () => {
+		setPathConfig();
+		const locale = async (headers: Record<string, string>, remote = true) => {
+			const event = makeEvent('http://x/_app/remote/abc/getPosts', { routeId: null, headers });
+			(event as unknown as { isRemoteRequest: boolean }).isRemoteRequest = remote;
+			await callHandle(event);
+			return (event.locals as { i18n: { locale: string } }).i18n.locale;
+		};
+		expect(await locale({ referer: 'http://x/fr/blog?page=2' })).toBe('fr');
+		expect(await locale({ referer: 'http://x/blog' })).toBe('en');
+		expect(await locale({ referer: 'not a url' })).toBe('en');
+		expect(await locale({})).toBe('en');
+		// Only for remote calls: any other request is in the locale its own URL names.
+		expect(await locale({ referer: 'http://x/fr/blog' }, false)).toBe('en');
+	});
+
 	it('exposes event.locals.i18n with locale + dictionaries', async () => {
 		setPathConfig();
 		const event = makeEvent('http://x/fr/about');
@@ -344,6 +380,15 @@ describe('createI18nHandle — cookie mode', () => {
 		expect(set).toHaveLength(1);
 		expect(set[0].name).toBe('locale');
 		expect(set[0].opts.httpOnly).toBe(false);
+	});
+
+	it('uses the default locale while prerendering, where url.searchParams throws', async () => {
+		setCookieConfig();
+		const event = makeEvent('http://x/about');
+		disableSearch(event.url);
+		const { response } = await callHandle(event);
+		expect(response.status).toBe(200);
+		expect((event.locals as { i18n: { locale: string } }).i18n.locale).toBe('en');
 	});
 
 	it('does NOT apply the path-mode redirect in cookie mode', async () => {
@@ -613,6 +658,25 @@ describe('createI18nHandle — redirects keep the active locale (path mode)', ()
 		expect(await data.json()).toEqual({ type: 'redirect', location: '/fr/login' });
 		const action = await run('http://x/fr/account', json({ type: 'redirect', status: 303, location: '/done' }), { action: true });
 		expect(await action.json()).toEqual({ type: 'redirect', status: 303, location: '/fr/done' });
+	});
+
+	it('localizes an enhanced action redirect as SvelteKit builds it: no content-length', async () => {
+		setup();
+		const result = Response.json({ type: 'redirect', status: 303, location: '/done' });
+		expect(result.headers.has('content-length')).toBe(false);
+		const action = await run('http://x/fr/account', result, { action: true });
+		expect(await action.json()).toEqual({ type: 'redirect', status: 303, location: '/fr/done' });
+	});
+
+	it('passes other action results through, and unsized JSON that is not an action result', async () => {
+		setup();
+		const success = Response.json({ type: 'success', status: 200, data: '[{"location":1},"/done"]' });
+		expect(await run('http://x/fr/account', success, { action: true })).toBe(success);
+		const big = Response.json({ type: 'redirect', location: '/x', pad: 'x'.repeat(5000) });
+		expect(await run('http://x/fr/account', big, { action: true })).toBe(big);
+		// A data request always declares its length: without one the body is left unread.
+		const unsized = Response.json({ type: 'redirect', location: '/x' });
+		expect(await run('http://x/fr/account', unsized, { data: true })).toBe(unsized);
 	});
 
 	it('localizes a redirect thrown by a later handle (sequence: i18n, auth guard)', async () => {

@@ -142,12 +142,18 @@ export async function localizeRedirect(
 	const isActionRequest = event.request.headers.get('x-sveltekit-action') === 'true';
 	if (!event.isDataRequest && !isActionRequest) return response;
 	if (!response.headers.get('content-type')?.startsWith('application/json')) return response;
-	const length = Number(response.headers.get('content-length'));
-	if (!(length > 0 && length <= MAX_REDIRECT_JSON_BYTES)) return response;
+	// A data response declares its length, so page data is skipped without reading it. An action
+	// result doesn't (SvelteKit builds it with `Response.json()`), so its body has to be read.
+	const declared = response.headers.get('content-length');
+	if (declared === null ? !isActionRequest : !(Number(declared) <= MAX_REDIRECT_JSON_BYTES)) {
+		return response;
+	}
 
 	let body: { type?: unknown; location?: unknown };
 	try {
-		body = JSON.parse(await response.clone().text());
+		const text = await response.clone().text();
+		if (text.length > MAX_REDIRECT_JSON_BYTES) return response;
+		body = JSON.parse(text);
 	} catch {
 		return response;
 	}

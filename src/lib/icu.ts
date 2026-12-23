@@ -117,6 +117,7 @@ export function formatMessage(
 		let input: Record<string, unknown> | undefined = params;
 		if (info.size > 0) {
 			let missing: Record<string, unknown> | null = null;
+			let missingDate = false;
 			for (const [name, kind] of info) {
 				if (params && params[name] !== undefined) continue;
 				warnOnce(
@@ -125,10 +126,12 @@ export function formatMessage(
 					`Missing param "${name}" for key "${context.key}" (locale "${locale}").`
 				);
 				missing ??= { ...params };
-				// '' matches no select option, so it takes the `other` branch ICU requires. Any
-				// date formats to some day ('' is 1970), so NaN makes the formatter throw instead.
-				missing[name] = kind === 'number' ? 0 : kind === 'date' ? NaN : '';
+				// '' matches no select option, so it takes the `other` branch ICU requires.
+				missing[name] = kind === 'number' ? 0 : '';
+				if (kind === 'date') missingDate = true;
 			}
+			// Any value formats to some day ('' is 1970), so there is nothing neutral to show.
+			if (missingDate) return '';
 			if (missing) input = missing;
 		}
 

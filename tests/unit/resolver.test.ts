@@ -24,10 +24,10 @@ const pathConfig = normalizeConfig({
 
 describe('resolvePathLocale', () => {
 	it('returns default when no prefix', () => {
-		expect(resolvePathLocale(new URL('http://x/about'), pathConfig)).toBe('en');
+		expect(resolvePathLocale({ url: new URL('http://x/about') } as RequestEvent, pathConfig)).toBe('en');
 	});
 	it('returns prefix locale', () => {
-		expect(resolvePathLocale(new URL('http://x/fr/about'), pathConfig)).toBe('fr');
+		expect(resolvePathLocale({ url: new URL('http://x/fr/about') } as RequestEvent, pathConfig)).toBe('fr');
 	});
 });
 
@@ -101,6 +101,16 @@ describe('resolveCookieLocale', () => {
 			cookieConfig
 		);
 		expect(res).toEqual({ code: 'fr' });
+	});
+
+	it('reads no ?lang while prerendering, where url.searchParams throws', () => {
+		const event = mockEvent({ cookie: 'fr' });
+		Object.defineProperty(event.url, 'searchParams', {
+			get() {
+				throw new Error('Cannot access url.searchParams on a page with prerendering enabled');
+			}
+		});
+		expect(resolveCookieLocale(event, cookieConfig)).toEqual({ code: 'fr' });
 	});
 
 	it('ignores an invalid cookie and falls back to the default', () => {
@@ -208,7 +218,7 @@ describe('Object.prototype keys are not locales', () => {
 	});
 
 	it('does not treat /constructor/ as a locale prefix', () => {
-		expect(resolvePathLocale(new URL('http://x/constructor/about'), pathConfig)).toBe('en');
-		expect(resolvePathLocale(new URL('http://x/__proto__/about'), pathConfig)).toBe('en');
+		expect(resolvePathLocale({ url: new URL('http://x/constructor/about') } as RequestEvent, pathConfig)).toBe('en');
+		expect(resolvePathLocale({ url: new URL('http://x/__proto__/about') } as RequestEvent, pathConfig)).toBe('en');
 	});
 });

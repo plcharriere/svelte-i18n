@@ -22,9 +22,9 @@ export function t(
 		return resolved ? formatMessage(resolved.formatLocale, resolved.message, params, { key }) : '';
 	}
 	const active = getActiveLocale();
-	// A t() rendered before <I18n /> (e.g. in a <svelte:head> above it) runs against an empty
-	// client cache. It re-runs once <I18n /> sets the locale, so don't report keys as missing (or
-	// throw, in strict mode) in the meantime.
+	// A t() that runs in the browser before the page data carries a locale has nothing to look
+	// in. It re-runs when the data arrives, so don't report keys as missing (or throw, in strict
+	// mode) in the meantime.
 	const quiet = active === undefined && isClientLocalePending();
 	const locale = active ?? config.defaultLocale;
 	const resolved = resolveMessage(key, locale, config, quiet);

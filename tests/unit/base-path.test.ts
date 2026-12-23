@@ -7,10 +7,6 @@ vi.mock('$app/navigation', () => ({
 	goto: vi.fn(async () => {}),
 	refreshAll: vi.fn(async () => {})
 }));
-vi.mock('../../src/lib/client.svelte.ts', () => ({
-	setupI18n: () => {},
-	setActiveCode: vi.fn()
-}));
 
 import { setClientLocaleAccessor } from '../../src/lib/active-locale.ts';
 import { localizedNavigationTarget } from '../../src/lib/client-links.ts';
@@ -149,9 +145,9 @@ describe('handle under a base', () => {
 	it("redirects the default locale's prefixed URLs to the unprefixed ones", async () => {
 		const about = await handle('http://x/app/en/about?q=1', '');
 		expect(about.response.status).toBe(301);
-		expect(about.response.headers.get('location')).toBe('http://x/app/about?q=1');
+		expect(about.response.headers.get('location')).toBe('/app/about?q=1');
 		const root = await handle('http://x/app/en', '');
-		expect(root.response.headers.get('location')).toBe('http://x/app/');
+		expect(root.response.headers.get('location')).toBe('/app/');
 		const post = await handle('http://x/app/en/login', '', 'POST');
 		expect(post.response.status).toBe(308);
 	});

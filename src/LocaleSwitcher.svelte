@@ -9,8 +9,7 @@
 	{#each locales as locale (locale.code)}
 		<button
 			type="button"
-			class="pill"
-			class:active={active === locale.code}
+			class={['pill', { active: active === locale.code }]}
 			aria-pressed={active === locale.code}
 			aria-busy={isLoadingLocale(locale.code)}
 			onclick={() => setLocale(locale.code)}

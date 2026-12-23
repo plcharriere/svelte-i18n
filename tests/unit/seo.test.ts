@@ -202,6 +202,23 @@ describe('getSeoLinks', () => {
 	});
 });
 
+describe('getSeoLinks — fragments', () => {
+	it('drops the #hash a browser URL carries, in every mode', () => {
+		for (const mode of ['path', 'cookie', 'domain'] as const) {
+			setCurrentConfig(
+				normalizeConfig({
+					mode,
+					defaultLocale: 'en',
+					locales: { en: { domains: ['example.com'] }, fr: { domains: ['example.fr'] } }
+				})
+			);
+			const seo = getSeoLinks({ url: 'https://example.com/about?q=1#team', locale: 'fr' })!;
+			const urls = [seo.canonical, seo.xDefault, ...seo.alternates.map((a) => a.href)];
+			expect(urls.filter((u) => u?.includes('#') || u?.includes('q=1'))).toEqual([]);
+		}
+	});
+});
+
 describe('getSeoLinks — load dependency tracking and cookie query params', () => {
 	it('reads the url even with seo: false (so the layout load re-runs on navigation)', () => {
 		setCurrentConfig(

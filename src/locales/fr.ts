@@ -3,7 +3,7 @@ import { schema, typed } from '#lib';
 export default schema({
 	home: {
 		title: '@plcharriere/svelte-i18n',
-		tagline: 'i18n typé et ICU pour SvelteKit 2 + Svelte 5.',
+		tagline: 'i18n typé et ICU pour SvelteKit 3 + Svelte 5.',
 		active: typed<{ code: string }>('Langue active : {code}'),
 		features: {
 			cart: {

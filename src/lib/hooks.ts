@@ -153,13 +153,15 @@ function defaultLocalePathResponse(
 	if (config.defaultLocalePath === '404') {
 		return new Response('Not Found', { status: 404 });
 	}
-	const target = new URL(event.url);
-	target.pathname = rest;
+	// A root-relative Location, as `redirect(301, '/about')` gives: behind a proxy the server's own
+	// origin isn't always the public one. The query comes from a copy of the URL: SvelteKit makes
+	// `event.url.search` throw while prerendering.
+	const { search } = new URL(event.url);
 	// 301 lets browsers turn a POST (a form action on `/en/...`) into a GET and drop the body;
 	// 308 keeps the method.
 	const method = event.request.method;
 	return new Response(null, {
 		status: method === 'GET' || method === 'HEAD' ? 301 : 308,
-		headers: { Location: target.toString() }
+		headers: { Location: rest + search }
 	});
 }

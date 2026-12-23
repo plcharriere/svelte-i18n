@@ -14,9 +14,13 @@ export function getSeoLinks(options?: {
 	// dictionaries. Without this, `seo: false` would leave the browser with the first route's keys.
 	if (options?.url instanceof URL) void options.url.pathname;
 	if (!config.seo) return undefined;
+	// The page's URL without its query (`?utm_source=…`) and fragment: neither names a page. In the
+	// browser the URL can carry a `#hash`, which the server never sees.
 	const url = new URL(
 		options?.url ?? (typeof window !== 'undefined' ? window.location.href : 'http://localhost/')
 	);
+	url.search = '';
+	url.hash = '';
 	const activeLocale =
 		options?.locale ?? getActiveLocale() ?? config.defaultLocale;
 
@@ -57,27 +61,19 @@ function buildLocaleHref(
 	config: ResolvedI18nConfig,
 	trailingSlash: boolean
 ): string | undefined {
-	if (config.mode === 'path') {
-		const target = new URL(url);
-		target.pathname = localizePath(canonicalPath, code, config, trailingSlash);
-		target.search = '';
-		return target.toString();
-	}
-	if (config.mode === 'cookie') {
-		// Like the other modes, drop unrelated query params (`?utm_source=…`); keep only `lang`.
-		const target = new URL(url);
-		target.pathname = canonicalPath;
-		target.search =
-			code === config.defaultLocale ? '' : `?lang=${encodeURIComponent(code)}`;
-		return target.toString();
-	}
-	// Domain mode: a locale with no domain of its own (none configured, or only ones inherited
-	// from a parent that owns them) has no URL, so it gets no alternate.
-	const host = domainForLocale(code, config);
-	if (!host) return undefined;
 	const target = new URL(url);
-	target.host = host;
-	target.pathname = canonicalPath;
-	target.search = '';
+	if (config.mode === 'path') {
+		target.pathname = localizePath(canonicalPath, code, config, trailingSlash);
+	} else if (config.mode === 'cookie') {
+		target.pathname = canonicalPath;
+		if (code !== config.defaultLocale) target.search = `?lang=${encodeURIComponent(code)}`;
+	} else {
+		// Domain mode: a locale with no domain of its own (none configured, or only ones inherited
+		// from a parent that owns them) has no URL, so it gets no alternate.
+		const host = domainForLocale(code, config);
+		if (!host) return undefined;
+		target.host = host;
+		target.pathname = canonicalPath;
+	}
 	return target.toString();
 }

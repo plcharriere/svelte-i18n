@@ -112,6 +112,22 @@ describe('svelteI18n plugin — manifest extraction', () => {
 		expect(m.routes['/api']).toBeUndefined();
 	});
 
+	it("doesn't scan remote functions, which run on the server", () => {
+		file(
+			'src/routes/posts/+page.svelte',
+			"<script>import { getPosts } from './posts.remote'; t('posts.title');</script>"
+		);
+		file(
+			'src/routes/posts/posts.remote.ts',
+			"import { query } from '$app/server'; import { t } from '#lib/i18n'; import './labels';\n" +
+				"export const getPosts = query(async (key) => [t('server.only'), t(key)]);"
+		);
+		file('src/routes/posts/labels.ts', "export const label = () => t('server.label');");
+		const plugin = svelteI18n();
+		setup(plugin);
+		expect(getManifest(plugin).routes['/posts']).toEqual(['posts.title']);
+	});
+
 	it('handles @ layout-reset page and layout file names', () => {
 		file('src/routes/(app)/+layout@.svelte', "<script>t('app.layout');</script>");
 		file('src/routes/(app)/settings/+page@(app).svelte', "<script>t('settings.title');</script>");
@@ -363,6 +379,24 @@ describe('svelteI18n plugin — manifest extraction', () => {
 			expect(warnings).toHaveLength(2);
 			(plugin.buildStart as () => void)();
 			expect(warnings).toHaveLength(2);
+		});
+
+		it("don't take an apostrophe-t in text for a call, and read through TypeScript assertions", () => {
+			file(
+				'src/routes/+page.svelte',
+				[
+					'<script lang="ts">',
+					"import { t } from '#lib/i18n';",
+					"const a = t('typed.key' as const);",
+					"const b = t('checked.key' satisfies string, { n: 1 });",
+					'</script>',
+					"<p>Don't (ever) do that. It can’t (yet) work, and isn't(really) a call.</p>"
+				].join('\n')
+			);
+			const plugin = svelteI18n();
+			setupWithLogger(plugin);
+			expect(getManifest(plugin).routes['/']).toEqual(['checked.key', 'typed.key']);
+			expect(warnings).toEqual([]);
 		});
 
 		it('ignore other functions named t, declarations, comments and non-key arguments', () => {

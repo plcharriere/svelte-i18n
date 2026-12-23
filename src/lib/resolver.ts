@@ -4,18 +4,38 @@ import { hasLocale } from './config.ts';
 import type { LocaleCode, ResolvedI18nConfig } from './types.ts';
 
 export function resolvePathLocale(
-	url: URL,
+	event: RequestEvent,
 	config: ResolvedI18nConfig
 ): LocaleCode {
-	const { code } = extractPathLocale(url.pathname, config);
-	return code ?? config.defaultLocale;
+	const { code } = extractPathLocale(event.url.pathname, config);
+	return code ?? remoteCallerLocale(event, config) ?? config.defaultLocale;
+}
+
+/**
+ * Path mode: the locale of the page that called a remote function, when the request's own URL
+ * doesn't tell. SvelteKit sends the page's path with a `command` or `form` call (it becomes
+ * `event.url`), but not with a `query`, whose URL is the endpoint's (`/_app/remote/…`). The browser
+ * still names the page in `Referer`.
+ */
+function remoteCallerLocale(
+	event: RequestEvent,
+	config: ResolvedI18nConfig
+): LocaleCode | undefined {
+	if (!event.isRemoteRequest) return undefined;
+	const referer = event.request.headers.get('referer');
+	if (!referer) return undefined;
+	try {
+		return extractPathLocale(new URL(referer).pathname, config).code;
+	} catch {
+		return undefined; // not a URL
+	}
 }
 
 export function resolveCookieLocale(
 	event: RequestEvent,
 	config: ResolvedI18nConfig
 ): { code: LocaleCode; persist?: LocaleCode } {
-	const queryLang = event.url.searchParams.get('lang');
+	const queryLang = queryParam(event.url, 'lang');
 	if (hasLocale(config, queryLang)) {
 		return { code: queryLang, persist: queryLang };
 	}
@@ -24,6 +44,16 @@ export function resolveCookieLocale(
 		return { code: cookie };
 	}
 	return { code: config.defaultLocale };
+}
+
+/** A query parameter of the request, or `null` while prerendering: a prerendered page has no
+ *  query, and SvelteKit makes `url.searchParams` throw there. */
+function queryParam(url: URL, name: string): string | null {
+	try {
+		return url.searchParams.get(name);
+	} catch {
+		return null;
+	}
 }
 
 export function resolveDomainLocale(
@@ -72,7 +102,7 @@ export function resolveActiveLocale(
 	config: ResolvedI18nConfig
 ): { code: LocaleCode; persistCookie?: LocaleCode; rejected?: boolean } {
 	if (config.mode === 'path') {
-		return { code: resolvePathLocale(event.url, config) };
+		return { code: resolvePathLocale(event, config) };
 	}
 	if (config.mode === 'cookie') {
 		const res = resolveCookieLocale(event, config);

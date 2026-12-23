@@ -59,6 +59,8 @@ describe('formatMessage', () => {
 	it('a missing date/time param renders the message empty, never a made-up date', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect(formatMessage('en', 'Due {d, date, short} at {d, time, short}!', {}, ctx('due'))).toBe('');
+		// Reported as what it is: a missing param, not a formatting error on top.
+		expect(warn).toHaveBeenCalledTimes(1);
 		expect(warn.mock.calls[0][0]).toContain('missing-param');
 		expect(
 			formatMessage('en', 'Due {d, date, short}!', { d: new Date(2026, 0, 5) }, ctx('due'))

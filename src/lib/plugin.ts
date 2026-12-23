@@ -39,6 +39,9 @@ const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=/g;
 const SPEC_RE = /^\s*(?:type\s+)?([\w$]+)\s*(?:(?:\bas\b|:)\s*([\w$]+))?\s*$/;
 
 const SOURCE_EXTS = ['.ts', '.js', '.svelte', '.svelte.ts', '.svelte.js', '.mts', '.mjs'];
+// Remote functions (`posts.remote.ts`) run on the server, against the full dictionary: the browser
+// only gets stubs that call them. Like server loads, they and their imports aren't scanned.
+const REMOTE_FILE_RE = /\.remote\.(?:ts|js)$/;
 
 const toPosix = (path: string) => path.replace(/\\/g, '/');
 const escapeRe = (s: string) => s.replace(/[$]/g, '\\$');
@@ -97,8 +100,12 @@ function keyArg(src: string, open: number): KeyArg | undefined {
 		if (end === -1) return undefined;
 		const body = src.slice(start + 1, end);
 		if (body.includes('\n')) return undefined;
-		const next = src[skipSpace(src, end + 1)];
-		if (next === ',' || next === ')') return body ? { kind: 'key', key: body } : undefined;
+		const after = skipSpace(src, end + 1);
+		const next = src[after];
+		// A TypeScript assertion on the literal (`t('a.b' as Key)`) doesn't change the key.
+		if (next === ',' || next === ')' || /^(?:as|satisfies)\s/.test(src.slice(after, after + 10))) {
+			return body ? { kind: 'key', key: body } : undefined;
+		}
 		if (next === '+') return body ? { kind: 'prefix', prefix: body } : { kind: 'dynamic' };
 	}
 	return { kind: 'dynamic' };
@@ -135,7 +142,9 @@ function scanKeys(src: string, names: Names): ScanResult {
 	const lineOf = (index: number) => src.slice(0, index).split('\n').length;
 	const keys = new Set<string>();
 	const dynamic: Dynamic[] = [];
-	const calls = new RegExp(`(?<![\\w$])(${[...tNames].map(escapeRe).join('|')})\\s*\\(`, 'g');
+	// Not after an apostrophe: "don't (ever)" in markup text isn't a call to `t`, and no call
+	// follows a closing quote in code.
+	const calls = new RegExp(`(?<![\\w$'’])(${[...tNames].map(escapeRe).join('|')})\\s*\\(`, 'g');
 	for (const m of src.matchAll(calls)) {
 		const name = m[1];
 		const member = src[m.index - 1] === '.';
@@ -285,7 +294,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			out = [];
 			for (const spec of source(file).imports) {
 				const target = resolveImport(file, spec);
-				if (target) out.push(target);
+				if (target && !REMOTE_FILE_RE.test(target)) out.push(target);
 			}
 			edges.set(file, out);
 		}

@@ -38,7 +38,7 @@ export function normalizeConfig<L extends LocalesMap>(
 	const defaultLocale =
 		config.defaultLocale ?? DEFAULT_LOCALE_FALLBACK;
 
-	if (!config.locales[defaultLocale]) {
+	if (!Object.hasOwn(config.locales, defaultLocale)) {
 		throw new Error(
 			`[svelte-i18n] defaultLocale "${defaultLocale}" is not declared in locales.`
 		);
@@ -48,6 +48,12 @@ export function normalizeConfig<L extends LocalesMap>(
 	const loaders: LocaleLoaderMap = {};
 	for (const code of Object.keys(config.locales)) {
 		const def = config.locales[code];
+		// A typo here would otherwise only show as fallback text and a missing-loader warning.
+		if (def.parent !== undefined && !Object.hasOwn(config.locales, def.parent)) {
+			throw new Error(
+				`[svelte-i18n] Locale "${code}" has parent "${def.parent}", which is not declared in locales.`
+			);
+		}
 		const tag = intlLocale(code);
 		if (tag?.toLowerCase() !== code.toLowerCase() && typeof console !== 'undefined') {
 			// Not routed through warn(): the config being normalized isn't active yet, so its

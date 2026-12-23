@@ -1,7 +1,6 @@
 import { goto, refreshAll } from '$app/navigation';
 import { getCookieBroadcastChannel } from './broadcast.ts';
 import { getCurrentConfig, hasLocale } from './config.ts';
-import { setActiveCode } from './client.svelte.ts';
 import { suspendInterception } from './intercept.ts';
 import { setLoadingLocale } from './loading.svelte.ts';
 import {
@@ -11,7 +10,7 @@ import {
 	prefixPath,
 	splitHref
 } from './path-locale.ts';
-import { domainForLocale } from './resolver.ts';
+import { domainForLocale, localeForHost } from './resolver.ts';
 import { getActiveLocale } from './active-locale.ts';
 import { warn } from './warnings.ts';
 import type { LocaleCode, LocaleInfo, ResolvedLocaleDefinition } from './types.ts';
@@ -78,7 +77,7 @@ export function localizeHref(href: string, locale?: LocaleCode): string {
 	return host ? `//${host}${href}` : href;
 }
 
-// Bumped by every setLocale() so an earlier, slower switch can't overwrite a later one's state
+// Bumped by every setLocale() so an earlier, slower switch can't end a later one's loading state
 // when its navigation finally settles.
 let switchToken = 0;
 
@@ -99,17 +98,13 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			// Keep a locale root's trailing slash if the current URL has one (`trailingSlash: 'always'`).
 			const trailingSlash = hasTrailingSlash(current, config);
 			const target = `${localizePath(rest, code, config, trailingSlash)}${window.location.search}${window.location.hash}`;
+			// The active locale follows the page data this navigation brings, wherever it lands
+			// (goto() also settles when the navigation was superseded or redirected).
 			const release = suspendInterception();
 			try {
 				await goto(target, { refreshAll: true });
 			} finally {
 				release();
-			}
-			// goto() also settles when the navigation was superseded or redirected, so adopt the
-			// locale of wherever we actually are — and only if no later switch has started.
-			if (token === switchToken) {
-				const landed = extractPathLocale(window.location.pathname, config).code;
-				setActiveCode(landed ?? config.defaultLocale);
 			}
 		} finally {
 			if (token === switchToken) setLoadingLocale(undefined);
@@ -125,10 +120,9 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			document.cookie = `${config.cookieName}=${encodeURIComponent(
 				code
 			)}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
-			// No setActiveCode() here: the new locale's dictionaries only arrive with the
-			// invalidated page data, and <I18n /> adopts its locale then. Switching earlier would
-			// render every t() against a missing dictionary (fallback text, warnings, or a throw
-			// in strict mode) until the data lands.
+			// The active locale changes when the invalidated page data lands, together with its
+			// dictionaries. Switching earlier would render every t() against a missing dictionary
+			// (fallback text, warnings, or a throw in strict mode) until then.
 			getCookieBroadcastChannel()?.postMessage(code);
 
 			const url = new URL(window.location.href);
@@ -159,7 +153,18 @@ export async function setLocale(code: LocaleCode): Promise<void> {
 			return;
 		}
 		if (typeof window === 'undefined') return;
+		// Already on one of the locale's domains: nothing to switch, and no reason to reload.
+		if (localeForHost(window.location.host, config) === code) return;
 		setLoadingLocale(code);
+		// The page unloads here. If the browser later brings it back from its back/forward cache,
+		// it comes back as it was left: still loading.
+		window.addEventListener(
+			'pageshow',
+			(event) => {
+				if (event.persisted) setLoadingLocale(undefined);
+			},
+			{ once: true }
+		);
 		const target = new URL(window.location.href);
 		target.host = domain;
 		window.location.href = target.toString();
