@@ -45,14 +45,19 @@ test('?lang= switches, sets the same cookie, and leaves the URL at the next swit
 	await expect(page).toHaveURL('/about?x=1');
 });
 
-/** A link of the page's own, preloaded on hover as SvelteKit's template does. */
-async function addLink(page: Page, href: string) {
+/** A link of the page's own. */
+async function appendLink(page: Page, href: string) {
 	await page.evaluate((href) => {
 		document.querySelector('#added')?.remove();
 		const link = Object.assign(document.createElement('a'), { id: 'added', href, textContent: 'added' });
-		link.dataset.sveltekitPreloadData = 'hover';
 		document.querySelector('nav')!.append(link);
 	}, href);
+}
+
+/** The same, preloaded on hover as SvelteKit's template does. */
+async function addLink(page: Page, href: string) {
+	await appendLink(page, href);
+	await page.locator('#added').evaluate((link) => (link.dataset.sveltekitPreloadData = 'hover'));
 	const preloaded = page.waitForResponse(/__data\.json/);
 	await page.hover('#added');
 	await preloaded;
@@ -89,6 +94,40 @@ test('a link to another language keeps it through a redirect, and in the request
 	await page.click('#added');
 	await expect(page.locator('h1')).toHaveText('Qui sommes-nous / Qui sommes-nous');
 	expect((await cookies(page))[0].value).toBe('fr');
+});
+
+test('a link to another language works when its page redirects back to this one', async ({ page }) => {
+	for (const from of ['/about', '/about?x=1']) {
+		await page.context().clearCookies();
+		await open(page, from);
+		await expect(page.locator('h1')).toHaveText('About us');
+		await appendLink(page, '/moved?lang=ar');
+		await page.click('#added');
+		await expect(page.locator('h1')).toHaveText('من نحن');
+		await expect(page).toHaveURL('/about');
+		expect(await clicks(page)).toBe('1');
+	}
+});
+
+test('a change of the query alone asks the server for nothing', async ({ page }) => {
+	const canonical = page.locator('link[rel=canonical]');
+	const requests: string[] = [];
+	page.on('request', (request) => request.url().includes('__data.json') && requests.push(request.url()));
+	await open(page, '/item/1');
+	await appendLink(page, '/item/1?sort=price');
+	await page.click('#added');
+	await expect(page.locator('h1')).toHaveText('About us 1 price');
+	expect(requests).toEqual([]);
+
+	await appendLink(page, '/item/2?sort=price');
+	await page.click('#added');
+	await expect(page.locator('h1')).toHaveText('About us 2 price');
+	await expect(canonical).toHaveAttribute('href', /\/item\/2$/);
+	await appendLink(page, '/item/2?sort=price&lang=fr');
+	await page.click('#added');
+	await expect(page.locator('h1')).toHaveText('Qui sommes-nous 2 price');
+	expect(requests).toHaveLength(2);
+	expect(await clicks(page)).toBe('1');
 });
 
 test('a switch made while a page is loading applies to that page', async ({ page }) => {

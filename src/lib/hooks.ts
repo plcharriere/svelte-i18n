@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isRedirect, type RequestEvent } from '@sveltejs/kit';
+import { isRedirect, type RequestEvent, type ServerLoadEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { setServerLocaleAccessor, setServerRequestAccessor } from './active-locale.ts';
 import { fallbackChain, getCurrentConfig, hasLocale } from './config.ts';
@@ -8,7 +8,7 @@ import { manifest as builtinManifest } from './manifest.ts';
 import { languageTag } from './intl-locale.ts';
 import { extractPathLocale } from './path-locale.ts';
 import { ALL_KEYS, pruneDicts } from './prune.ts';
-import { resolveActiveLocale } from './resolver.ts';
+import { queryParam, resolveActiveLocale } from './resolver.ts';
 import { getSeoLinks } from './seo.ts';
 import { HELD_HEADER, idOf, withoutHeld, type Texts } from './shared-texts.ts';
 import { localizeLocation, localizeRedirect, rewriteLinks } from './ssr-rewrite.ts';
@@ -207,20 +207,18 @@ function withVary(response: Response, isData: boolean, config: ResolvedI18nConfi
 	return new Response(response.body, { status, statusText, headers });
 }
 
+type PageEvent = Pick<RequestEvent, 'locals' | 'url'> & Partial<RequestEvent> & Partial<Pick<ServerLoadEvent, 'untrack'>>;
+
 /**
  * The data `<I18n />` needs, for the root `+layout.server.ts`:
  *
  *   export const load = (event) => ({ i18n: getI18nPageData(event) });
  *
- * It reads `url`, so SvelteKit re-runs the load on every client navigation and each route's texts
- * reach the browser, without those the browser says it has. It adds the SEO links for the page.
+ * SvelteKit runs that load again whenever its result would differ, so each route's texts reach the
+ * browser, without those the browser says it has. It adds the SEO links for the page.
  */
-export function getI18nPageData({
-	locals,
-	url,
-	request,
-	isDataRequest
-}: Pick<RequestEvent, 'locals' | 'url'> & Partial<RequestEvent>): I18nPageData {
+export function getI18nPageData(event: PageEvent): I18nPageData {
+	const { locals, url, request, isDataRequest } = event;
 	const i18n = locals.i18n;
 	if (!i18n) {
 		throw new Error(
@@ -228,7 +226,26 @@ export function getI18nPageData({
 		);
 	}
 	const shared = isDataRequest && request ? withoutHeld(i18n.shared, request) : i18n.shared;
-	return { ...i18n, shared, seo: getSeoLinks({ url, locale: i18n.locale }) };
+	const seoLinks = () => getSeoLinks({ url, locale: i18n.locale });
+	return { ...i18n, shared, seo: trackPage(event) ? event.untrack!(seoLinks) : seoLinks() };
+}
+
+/**
+ * Read what the page data depends on, and nothing else: SvelteKit re-runs a load when something it
+ * read changes. `false` if that takes the whole URL: in path mode only the path has the locale, and
+ * SvelteKit can't tell a change of path from one of the query, such as `?sort=price`.
+ */
+function trackPage({ url, route, params, untrack }: PageEvent): boolean {
+	const config = getCurrentConfig();
+	if (config.mode === 'path' || !route || !params || !untrack) return false;
+	const routeId = route.id ?? '';
+	if (config.mode === 'cookie') queryParam(url, 'lang');
+	if (config.seo) {
+		// The SEO links have the page's path. The names come from the route: `params` lacks the optional ones left out.
+		for (const [, name] of routeId.matchAll(/\[(?:\.\.\.)?(\w+)/g)) void params[name];
+		for (const name of config.seoKeepParams) queryParam(url, name);
+	}
+	return true;
 }
 
 /**

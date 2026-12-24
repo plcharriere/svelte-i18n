@@ -403,7 +403,11 @@ In the page data, `page.data.i18n.dictionaries` holds the page's own texts and `
 
 **Unmatched URLs** (404) ship what the root layout and root `+error.svelte` use. A route that needs every key, and any route without the plugin, gets each key once: a complete `fr` ships no English.
 
-**Keep the layout load navigation-aware:** each route's keys reach the browser through the root `+layout.server.ts` load, which SvelteKit only re-runs on client navigation if it reads something that changed. `getI18nPageData(event)` reads `url`, so it re-runs. If you build the data yourself from `locals.i18n`, read `url` too (`getSeoLinks({ url })` does, even with `seo: false`). Otherwise the browser keeps the first route's keys.
+**Each full page load brings the layouts' texts again,** in the page itself: a browser that opens a link, or reloads, has nothing yet. If your layouts have thousands of texts, that's the size to watch.
+
+**Keep the layout load navigation-aware:** each route's keys reach the browser through the root `+layout.server.ts` load, which SvelteKit only runs again if something it read has changed. `getI18nPageData(event)` reads what counts: the route, its params, `?lang=` and `seo.keepParams`. So a change of the query alone (`?sort=price`) asks the server for nothing, except in path mode, where it has to read the whole URL. If you build the data yourself from `locals.i18n`, read `url` (`getSeoLinks({ url })` does, even with `seo: false`). Otherwise the browser keeps the first route's keys.
+
+**Check that your host compresses page data.** When a load streams a promise, SvelteKit answers navigations with the type `text/sveltekit-data`, which hosts may not know: it isn't in [Cloudflare's default list](https://developers.cloudflare.com/speed/optimization/content/compression/), where a Compression Rule can add it. Uncompressed, texts take about three times the size.
 
 **What's scanned:** for each route, its `+page.svelte`, every `+layout.svelte` (including `+layout@….svelte` resets) and `+error.svelte` above it, their universal loads (`+page.ts`, `+layout.ts`), plus everything they import. That covers static and side-effect imports, `export … from` barrels, dynamic `import()` (in scripts and in markup), `.js` specifiers that point at `.ts` files, root-relative `/src/…` imports, `#lib` and the other subpath imports in your `package.json`, and any `alias` entries. `import.meta.glob`, and an `import()` whose module isn't a plain string, aren't expanded: routes that use them ship full dictionaries, with a build warning. Importing from a barrel (`import { Button } from '#lib'`) brings the keys of everything it exports: import components from their own files to keep routes small. Server loads (`+page.server.ts`…) and remote functions (`*.remote.ts`) aren't scanned: they translate against the full dictionary on the server. Neither are the locale files themselves.
 
@@ -484,7 +488,7 @@ import { setTestLocale } from '@plcharriere/svelte-i18n/testing';
 beforeAll(() => setTestLocale('fr'));
 ```
 
-It loads the locale's texts, so await it. A component that's already mounted follows the change.
+It loads the locale's texts, so await it the first time. After that, it applies at once. A component that's already mounted follows the change.
 
 ## Gotcha: reactivity
 
