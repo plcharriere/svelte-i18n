@@ -19,7 +19,7 @@
 
 - **Routes no longer ship every text by mistake.** The build took `{#if a}{t('x')}{:else}<List render={row => row.name} />{/if}`, or `{a ? t('x') : name}` before such an arrow function, for a `t` it couldn't follow. `const tr = s.t` no longer counts either, unless `s` is an i18n instance or an import.
 - **Keys no longer go missing without a warning** in the same places: a `t` handed on in one `{…}` (`menu(t)`, `<Child {t} />`) could be hidden by an arrow function in another.
-- In cookie mode, a link with `?lang=` to a page that redirects back to the current one changed the cookie but not the page.
+- In cookie mode, following a link with `?lang=` could leave texts in the old language: those a server load made with `t()`, and the whole page if the link redirected back to it.
 - The list of keys per route repeated those of the layouts for each route, which could add megabytes to the server code of a large app.
 - The README said Svelte warns about `const label = t('…')`. It doesn't.
 

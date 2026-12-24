@@ -109,6 +109,17 @@ test('a link to another language works when its page redirects back to this one'
 	}
 });
 
+test('a link to another language also changes the texts of server loads that would not run again', async ({ page }) => {
+	await open(page, '/item/1');
+	await expect(page.locator('#served')).toHaveText('About us');
+	await appendLink(page, '/item/1?lang=fr');
+	await page.click('#added');
+	await expect(page.locator('h1')).toHaveText('Qui sommes-nous 1');
+	await expect(page.locator('#served')).toHaveText('Qui sommes-nous');
+	await expect(page).toHaveURL('/item/1?lang=fr');
+	expect(await clicks(page)).toBe('1');
+});
+
 test('a change of the query alone asks the server for nothing', async ({ page }) => {
 	const canonical = page.locator('link[rel=canonical]');
 	const requests: string[] = [];
@@ -123,10 +134,7 @@ test('a change of the query alone asks the server for nothing', async ({ page })
 	await page.click('#added');
 	await expect(page.locator('h1')).toHaveText('About us 2 price');
 	await expect(canonical).toHaveAttribute('href', /\/item\/2$/);
-	await appendLink(page, '/item/2?sort=price&lang=fr');
-	await page.click('#added');
-	await expect(page.locator('h1')).toHaveText('Qui sommes-nous 2 price');
-	expect(requests).toHaveLength(2);
+	expect(requests).toHaveLength(1);
 	expect(await clicks(page)).toBe('1');
 });
 

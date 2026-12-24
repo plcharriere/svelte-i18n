@@ -1127,5 +1127,6 @@ The Vite plugin, when installed, must provide a developer-mode hot-swap path for
 - When a file under the locale source directory changes, the server must load the new file on its next request: the plugin must leave Vite's server-side update in place.
 - The plugin must tell the browser through a Vite HMR custom event, and suppress the browser's default full reload for locale files.
 - The browser must then refetch its page data, which carries the new dictionaries, and re-run every reactive `t()` call and every load (including those using `translator()`) without a full page reload.
+- In `cookie` mode, following a link whose `?lang=` names another locale must bring every load's texts in that locale, also when SvelteKit has no other reason to run the load again.
 - Browser state — scroll position, JavaScript state, form inputs — must be preserved across the swap.
 - When a route's key set changes (a component starts using a key), the server must use the new manifest on its next request and the browser must refetch its page data the same way.

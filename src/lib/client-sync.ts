@@ -56,12 +56,9 @@ export function saveFollowedLocale(current: () => LocaleCode | undefined): void 
 	const code = to.url.searchParams.get('lang');
 	if (!hasLocale(config, code)) return;
 	writeLocaleCookie(code, config);
-	// A page that redirects back to the one the link is on gives SvelteKit nothing to load.
-	const before = untrack(current);
-	if (code === before) return;
-	pageArrived().then(() => {
-		if (untrack(current) === before) return refetchPage();
-	});
+	// SvelteKit only runs the loads that read something the navigation changed. The others can hold
+	// texts of the old locale, and all of them do if the page redirects back to this one.
+	if (code !== untrack(current)) pageArrived().then(() => refreshAll());
 }
 
 /**
