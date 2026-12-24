@@ -1,6 +1,6 @@
 import { parse } from 'svelte/compiler';
 import { expect, it } from 'vitest';
-import { readSource } from '../../src/lib/scan.ts';
+import { collectNames, readSource, scanKeys } from '../../src/lib/scan.ts';
 
 // Differential test: the scanner tells code from comments and text without a parser. On generated
 // components, every identifier Svelte's compiler finds must be code for the scanner too: one taken
@@ -92,4 +92,48 @@ it("takes for code every identifier Svelte's compiler finds", () => {
 	}
 	expect(hidden).toEqual([]);
 	expect(checked).toBeGreaterThan(10000);
+});
+
+it('counts what each {…} does with t, whatever surrounds it', () => {
+	// Each piece, and how many times it hands `t` on.
+	const pieces: [markup: string, handedOn: number][] = [
+		["{t('a.b')}", 0],
+		["{ok ? t('a.b') : name}", 0],
+		["{ok ? t('a.b') : t('a.b')}", 0],
+		['{menu(t)}', 1],
+		['{ok ? menu(t) : name}', 1],
+		['<A {t} />', 1],
+		['<A label={t} />', 1],
+		['<A render={row => row.name} />', 0],
+		['<A render={(row: Row): string => row.name} />', 0],
+		['<A css={(t) => 1 - t} />', 0],
+		['<A css={t => t * 2} />', 0],
+		['<A {name} {...rest} title="(x): {name}" />', 0],
+		['<button onclick={() => { open(name); }}>(a) : b => c</button>', 0],
+		['{@render row(name)}', 0],
+		['plain (text): here', 0]
+	];
+	const piece = (depth: number): [string, number] => {
+		if (depth > 2 || rand() < 0.6) return pick(pieces);
+		const [[a, m], [b, n]] = [piece(depth + 1), piece(depth + 1)];
+		return [
+			pick([
+				`{#if ok}${a}{:else}${b}{/if}`,
+				`{#if f(ok)}${a}{:else if g(ok)}${b}{/if}`,
+				`{#each rows as row (row.id)}${a}{:else}${b}{/each}`,
+				`{#await load(name)}${a}{:then rows}${b}{/await}`,
+				`<p class="x">${a}</p>\n${b}`
+			]),
+			m + n
+		];
+	};
+	const i18n = readSource('export const { t } = createI18n({});', false);
+	for (let i = 0; i < 3000; i++) {
+		const parts = [piece(0), piece(0), piece(0)];
+		const src = `<script lang="ts">import { t } from './i18n';</script>\n${parts.map(([markup]) => markup).join('')}`;
+		const source = readSource(src, true);
+		const { keys, dynamic } = scanKeys(source, collectNames([source, i18n]), () => false);
+		expect(dynamic.map((d) => d.what), src).toEqual(Array(parts.reduce((sum, [, n]) => sum + n, 0)).fill('t'));
+		expect([...keys], src).toEqual(src.includes("'a.b'") ? ['a.b'] : []);
+	}
 });
