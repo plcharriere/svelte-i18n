@@ -149,10 +149,11 @@ function classify(
 		} else if (src[i] === '{' && CLOSE_BLOCK_RE.test(src.slice(i, i + 12))) {
 			i += 2; // not a regular expression
 		} else if (src[i] === '{') {
-			const open = i;
-			markupUntil(i + 1);
-			i = start = code(i + 1, n, true);
-			blocks.set(open, i);
+			// Its braces stay code: nothing reads from one `{…}` into the next.
+			markupUntil(i);
+			const close = code(i + 1, n, true);
+			blocks.set(i, close);
+			i = start = close + 1;
 		} else i++;
 	}
 	markupUntil(n);
@@ -185,6 +186,8 @@ export type Binding = {
 	module?: string;
 	/** `import type { … }`: no component. */
 	typeOnly?: boolean;
+	/** The object a `t` is read from: `s` in `const tr = s.t`, unless the file imports it. */
+	owner?: string;
 };
 
 export type Source = {
@@ -216,7 +219,7 @@ const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*(?::[^=]+)?=/g;
 const SPEC_RE = /^\s*(?:type\s+)?([\w$]+)\s*(?:(?:\bas\b|:)\s*([\w$]+))?\s*(?:=[^=].*)?$/s;
 // `const tr = t;`, `const translate = i18n.t;`
 const ASSIGN_RE =
-	/\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]+)?=\s*([\w$]+\s*\.\s*)?([\w$]+)[^\S\n]*(?=[;,}\n]|$)/g;
+	/\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]+)?=\s*(?:([\w$]+)\s*\.\s*)?([\w$]+)[^\S\n]*(?=[;,}\n]|$)/g;
 
 // `export const i18n = createI18n(…)`: an instance, whose `.t` is the translation function.
 const INSTANCE_RE = /\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;]+)?=\s*createI18n\s*[<(]/g;
@@ -253,7 +256,10 @@ export function readSource(src: string, component: boolean): Source {
 	}
 	for (const m of uncommented.matchAll(ASSIGN_RE)) {
 		if (m[2] === undefined) bind(m[3], m[1], 'name');
-		else if (['t', 'translator', 'T'].includes(m[3])) bind(m[3], m[1], 'property');
+		else if (m[3] === 't') {
+			const imported = new RegExp(`\\bimport\\b[^;'"]*(?<![\\w$])${escapeRe(m[2])}(?![\\w$])[^;'"]*\\bfrom\\b`);
+			bind(m[3], m[1], 'property', imported.test(uncommented) ? {} : { owner: m[2] });
+		} else if (m[3] === 'translator' || m[3] === 'T') bind(m[3], m[1], 'property');
 	}
 	for (const m of uncommented.matchAll(INSTANCE_RE)) bind(INSTANCE, m[1], 'name');
 	return {
@@ -427,7 +433,8 @@ const DECLARATIONS = [
 	DESTRUCTURE_RE,
 	ASSIGN_RE,
 	/\b(?:const|let|var)\s+[\w$]+\s*(?::[^=;]+)?=/g,
-	/\([^()]*\)\s*(?::[^=(){}]+)?=>/g, // arrow function parameters
+	// Arrow function parameters. Not a call's: `a ? f(t) : row => …`.
+	/(?:(?<![\w$])|(?<=\basync))\([^()]*\)\s*(?::[^=(){}]+)?=>/g,
 	/\bfunction\b[^(]*\([^()]*\)/g
 ];
 
@@ -439,7 +446,7 @@ const DECLARATIONS = [
 function withoutShadowed(code: string, name: string): string {
 	const param = new RegExp(`(?<![\\w$.])${escapeRe(name)}\\s*(?:[,):=?]|$)`);
 	const functions =
-		/(?:\(([^()]*)\)|(?<![\w$.])([\w$]+))\s*(?::[^=(){},;]+)?=>|\bfunction\b[^(]*\(([^()]*)\)[^{;]*(?=\{)/g;
+		/(?:(?:(?<![\w$])|(?<=\basync))\(([^()]*)\)|(?<![\w$.])([\w$]+))\s*(?::[^=(){},;]+)?=>|\bfunction\b[^(]*\(([^()]*)\)[^{;]*(?=\{)/g;
 	let out = code;
 	for (const m of code.matchAll(functions)) {
 		if (!param.test(m[1] ?? m[2] ?? m[3] ?? '')) continue;
@@ -486,7 +493,8 @@ export function scanKeys(
 	// `t` that comes from nowhere here (a parameter, a global) is whatever its caller gives it.
 	const bound = new Set(bindings.map((b) => b.to));
 	const known = new Set<string>();
-	for (const { from, to, origin, module, typeOnly } of bindings) {
+	for (const { from, to, origin, module, typeOnly, owner } of bindings) {
+		if (owner !== undefined && !names.instance.has(owner)) continue; // the `t` of something else
 		const component = names.T.has(from) && !typeOnly && !(module !== undefined && isForeign(module));
 		const translates = names.t.has(from) || names.translator.has(from) || component;
 		if (translates && (origin === 'import' || origin === 'property')) known.add(to);

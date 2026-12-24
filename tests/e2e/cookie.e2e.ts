@@ -92,9 +92,10 @@ test('a link to another language keeps it through a redirect, and in the request
 });
 
 test('a switch made while a page is loading applies to that page', async ({ page }) => {
+	const { promise: switching, resolve: arrive } = Promise.withResolvers<void>();
 	await page.route('**/about/__data.json*', async (route) => {
 		const response = await route.fetch();
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		await switching;
 		await route.fulfill({ response });
 	}, { times: 1 });
 	await open(page, '/');
@@ -103,6 +104,7 @@ test('a switch made while a page is loading applies to that page', async ({ page
 	await asked;
 	await page.click('#to-ar');
 	await expect(page.locator('#loading')).toHaveText('true');
+	arrive();
 	await expect(page).toHaveURL('/about');
 	await expect(page.locator('h1')).toHaveText('من نحن');
 	await expect(page.locator('#loading')).toHaveText('false');
