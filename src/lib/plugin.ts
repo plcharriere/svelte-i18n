@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Logger, Plugin, ResolvedConfig, ViteDevServer } from 'vite';
@@ -8,6 +8,7 @@ import { ALL_KEYS } from './prune.ts';
 import { PACKAGE_NAME, runFile } from './run-file.ts';
 import {
 	collectNames,
+	onceCalls,
 	readSource,
 	scanKeys,
 	type Dynamic,
@@ -40,8 +41,9 @@ export interface SvelteI18nPluginOptions {
 	localeAssets?: boolean;
 	/**
 	 * Compare the locales during the build, and report missing texts, messages that can't be read, and
-	 * params or tags that the default locale doesn't have. `'error'` makes the build fail on them,
-	 * `false` turns the check off. Defaults to `true`.
+	 * params or tags that the default locale doesn't have. `'error'` makes the build fail on them.
+	 * Also points at the `t()` calls that run only once, whose text keeps its first language, in
+	 * development too. `false` turns both off. Defaults to `true`.
 	 */
 	check?: boolean | 'error';
 }
@@ -73,6 +75,9 @@ const LOCALE_ASSET_SUFFIX = '.js';
 // What locale files import from this library when `localeAssets` runs them. In production these two
 // return what they're given.
 const AUTHORING_CODE = 'export const schema = (texts) => texts;\nexport const typed = (text) => text;\n';
+
+// How many files with `t()` calls that run once a warning names.
+const MAX_ONCE_FILES = 20;
 
 const toPosix = (path: string) => path.replace(/\\/g, '/');
 
@@ -171,6 +176,9 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 	let localesAsAssets = 0;
 	// The files that call createI18n() and import locales, found while the server is built.
 	const configFiles = new Set<string>();
+	// The `t()` calls that run once, by file: what to say of them, until it's said.
+	const once = new Map<string, string>();
+	const onceSaid = new Set<string>();
 	// The keys `<T>` shows, in any route: there, `<` opens a tag.
 	let taggedKeys = new Set<string>();
 
@@ -187,8 +195,9 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 	const edges = new Map<string, string[]>();
 	const scans = new Map<string, ScanResult>();
 	const resolved = new Map<string, string | undefined>();
-	let entries = new Map<string, string[]>();
-	let notFoundFiles: string[] = [];
+	// The files of each page, and of each layout with its error page, by the id of their folder.
+	let pages = new Map<string, string[]>();
+	let layouts = new Map<string, string[]>();
 	let reachable = new Set<string>();
 	let names: Names = collectNames([]);
 	// Dynamic calls already reported, so a dev server reports each once, not on every rebuild.
@@ -330,15 +339,6 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		return rel === '' ? '/' : '/' + rel;
 	}
 
-	function walkRoutes(dir: string, out: string[]): void {
-		const names = readDir(dir);
-		for (const name of names) {
-			const full = join(dir, name);
-			if (isDirectory(full)) walkRoutes(full, out);
-		}
-		if (names.some((name) => PAGE_COMPONENT_RE.test(name))) out.push(dir);
-	}
-
 	function isDirectory(path: string): boolean {
 		try {
 			return statSync(path).isDirectory();
@@ -355,31 +355,27 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		}
 	}
 
-	const filesIn = (dir: string, re: RegExp) =>
-		readDir(dir)
-			.filter((name) => re.test(name))
-			.map((name) => join(dir, name));
-
-	function scanRouteEntries(): Map<string, string[]> {
+	function findRoutes(): void {
+		pages = new Map();
+		layouts = new Map();
 		const routesAbs = resolve(root, routesDir);
-		const next = new Map<string, string[]>();
-		notFoundFiles = filesIn(routesAbs, LAYOUT_FILE_RE);
-		if (!existsSync(routesAbs)) return next;
-		const pageDirs: string[] = [];
-		walkRoutes(routesAbs, pageDirs);
-		for (const dir of pageDirs) {
-			const files = filesIn(dir, PAGE_FILE_RE);
-			for (let cur = dir; ; cur = dirname(cur)) {
-				files.push(...filesIn(cur, LAYOUT_FILE_RE));
-				if (cur === routesAbs || cur.length < routesAbs.length) break;
+		const walk = (dir: string): void => {
+			const names = readDir(dir);
+			const files = (re: RegExp) => names.filter((name) => re.test(name)).map((name) => join(dir, name));
+			const id = routeIdFromDir(dir, routesAbs);
+			if (names.some((name) => PAGE_COMPONENT_RE.test(name))) pages.set(id, files(PAGE_FILE_RE));
+			const layout = files(LAYOUT_FILE_RE);
+			if (layout.length > 0) layouts.set(id, layout);
+			for (const name of names) {
+				const full = join(dir, name);
+				if (isDirectory(full)) walk(full);
 			}
-			next.set(routeIdFromDir(dir, routesAbs), files);
-		}
-		return next;
+		};
+		walk(routesAbs);
 	}
 
 	function rebuildManifest(): void {
-		if (entries.size === 0) {
+		if (pages.size === 0) {
 			reachable = new Set();
 			sources.clear();
 			edges.clear();
@@ -395,7 +391,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			nextReachable.add(file);
 			for (const next of importsOf(file)) visit(next);
 		};
-		for (const files of [...entries.values(), notFoundFiles]) files.forEach(visit);
+		for (const files of [...pages.values(), ...layouts.values()]) files.forEach(visit);
 		reachable = nextReachable;
 		// A file no route reaches any more isn't followed for changes, so what was read of it
 		// could go stale: forget it, and read it again if it comes back.
@@ -410,7 +406,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		}
 
 		taggedKeys = new Set();
-		const keysOf = (files: string[]): string[] => {
+		const keysOf = (files: string[]): Set<string> => {
 			const keys = new Set<string>();
 			const seen = new Set<string>();
 			const collect = (file: string): void => {
@@ -426,11 +422,21 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 				for (const next of importsOf(file)) collect(next);
 			};
 			files.forEach(collect);
-			return keys.has(ALL_KEYS) ? [ALL_KEYS] : [...keys].sort();
+			return keys;
+		};
+		const layoutKeys = new Map([...layouts].map(([id, files]) => [id, keysOf(files)]));
+		/** Those of `keys` that no layout above has, for a page or a layout of the folder `id`. */
+		const ownKeys = (id: string, keys: Set<string>): string[] => {
+			if (keys.has(ALL_KEYS)) return [ALL_KEYS];
+			const above = [...layoutKeys].filter(
+				([layout, own]) => own !== keys && (layout === '/' || `${id}/`.startsWith(`${layout}/`))
+			);
+			return [...keys].filter((key) => !above.some(([, own]) => own.has(key))).sort();
 		};
 		manifest = {
-			routes: Object.fromEntries([...entries].map(([id, files]) => [id, keysOf(files)])),
-			notFound: keysOf(notFoundFiles)
+			routes: Object.fromEntries([...pages].map(([id, files]) => [id, ownKeys(id, keysOf(files))])),
+			layouts: Object.fromEntries([...layoutKeys].map(([id, keys]) => [id, ownKeys(id, keys)])),
+			notFound: []
 		};
 	}
 
@@ -440,7 +446,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		scans.clear();
 		resolved.clear();
 		names = collectNames([]);
-		entries = scanRouteEntries();
+		findRoutes();
 		rebuildManifest();
 		// In production builds (`buildStart` without a dev server), release the cached sources.
 		if (!server) {
@@ -449,6 +455,48 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 			scans.clear();
 			resolved.clear();
 		}
+	}
+
+	/** Look for `t()` calls that run once in a file of the app, in the server's code or the browser's. */
+	function checkOnce(id: string): void {
+		const path = toPosix(id);
+		if (!/\.(?:svelte|[mc]?[jt]s)$/.test(path) || !path.startsWith(toPosix(root) + '/')) return;
+		if (path.includes('/node_modules/') || path.includes('/.svelte-kit/')) return;
+		if (dirname(id) === OWN_DIR || isLocaleFile(id)) return;
+		let src: string;
+		try {
+			src = readFileSync(id, 'utf8'); // as written: other plugins have changed what they pass on
+		} catch {
+			return;
+		}
+		if (!/\bt\b/.test(src) && ![...names.t].some((name) => src.includes(name))) return;
+		const calls = onceCalls(readSource(src, path.endsWith('.svelte')), names);
+		const lines = (scope: string) => [...new Set(calls.filter((c) => c.scope === scope).map((c) => c.line))];
+		const where = toPosix(relative(root, id));
+		const said = [
+			[lines('module'), 'when the file loads, so every visitor gets the same language'] as const,
+			[lines('component'), 'when the component is created, so the text stays when the language changes'] as const
+		]
+			.filter(([found]) => found.length > 0)
+			.map(([found, what]) => `${where}:${found.join(', ')} (${what})`);
+		if (said.length > 0 && !onceSaid.has(said.join())) {
+			onceSaid.add(said.join());
+			once.set(id, said.join('\n  '));
+			if (server) reportOnce();
+		}
+	}
+
+	function reportOnce(): void {
+		if (once.size === 0) return;
+		const found = [...once.values()].sort();
+		once.clear();
+		const more = found.length > MAX_ONCE_FILES ? [`and ${found.length - MAX_ONCE_FILES} more files`] : [];
+		logger.warn(
+			`[svelte-i18n] These t() calls run only once:\n  ` +
+				[...found.slice(0, MAX_ONCE_FILES), ...more].join('\n  ') +
+				`\n  Call t() where the text is shown, or in a \`$derived\`, a function or a getter: ` +
+				`\`get label() { return t('…') }\`.\n  If one is meant, write \`untrack(() => t('…'))\`.`
+		);
 	}
 
 	/** How to run one of the app's files during the build. */
@@ -608,7 +656,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 				scans.clear();
 				edges.clear();
 				resolved.clear();
-				entries = scanRouteEntries();
+				findRoutes();
 				rebuildManifest();
 				await notifyIfChanged(before);
 			};
@@ -657,6 +705,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 				}
 				localesAsAssets = 0;
 			}
+			reportOnce();
 			if (this.environment?.name === 'ssr') await checkTranslations();
 			if (clientLocales || this.environment?.name !== 'client') return;
 			if (localesLeftOut === 0) {
@@ -697,6 +746,7 @@ export function svelteI18n(opts: SvelteI18nPluginOptions = {}): Plugin {
 		},
 
 		transform(code, id) {
+			if (check) checkOnce(id);
 			if (!MANIFEST_FILE_RE.test(id)) return undefined;
 			if (!code.includes(MANIFEST_SENTINEL)) return undefined;
 			manifestModuleIds.add(id);

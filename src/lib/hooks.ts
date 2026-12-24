@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isRedirect, type RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { setServerLocaleAccessor, setServerRequestAccessor } from './active-locale.ts';
-import { fallbackChain, getCurrentConfig } from './config.ts';
+import { fallbackChain, getCurrentConfig, hasLocale } from './config.ts';
 import { getCachedDictionary, loadChain } from './dictionary.ts';
 import { manifest as builtinManifest } from './manifest.ts';
 import { languageTag } from './intl-locale.ts';
@@ -10,6 +10,7 @@ import { extractPathLocale } from './path-locale.ts';
 import { ALL_KEYS, pruneDicts } from './prune.ts';
 import { resolveActiveLocale } from './resolver.ts';
 import { getSeoLinks } from './seo.ts';
+import { HELD_HEADER, idOf, withoutHeld, type Texts } from './shared-texts.ts';
 import { localizeLocation, localizeRedirect, rewriteLinks } from './ssr-rewrite.ts';
 import type {
 	Dictionary,
@@ -17,20 +18,44 @@ import type {
 	LocaleCode,
 	ResolvedI18nConfig
 } from './types.ts';
+import { warn } from './warnings.ts';
 
 // The active locale and the URL of the request being handled, read by t(), localizeHref() and
 // friends on the server. Per request, so concurrent requests can't see each other's. `asked` is the
 // `?lang=` of a data request, for those its loads make.
-type CurrentRequest = { locale: LocaleCode; path: string; host: string; asked?: LocaleCode };
+type CurrentRequest = { locale: LocaleCode; path?: string; host?: string; asked?: LocaleCode };
 const currentRequest = new AsyncLocalStorage<CurrentRequest>();
 setServerLocaleAccessor(() => currentRequest.getStore()?.locale);
 setServerRequestAccessor(() => currentRequest.getStore());
 
+/**
+ * Run `run` with another locale than the visitor's, for what isn't for them, such as an e-mail in its
+ * reader's language:
+ *
+ *   const subject = await withLocale(user.locale, () => t('mail.subject'));
+ *
+ * `t()`, `localizeHref()` and `getCurrentLocale()` use it until what `run` returns settles. It also
+ * works outside a request. A locale the app doesn't have gives the default one, with a warning.
+ */
+export async function withLocale<R>(locale: LocaleCode, run: () => R): Promise<Awaited<R>> {
+	const config = getCurrentConfig();
+	if (!hasLocale(config, locale)) {
+		warn('unknown-locale', `withLocale(): no locale "${locale}"; used "${config.defaultLocale}".`);
+		locale = config.defaultLocale;
+	}
+	await loadChain(locale, config);
+	return await currentRequest.run({ ...currentRequest.getStore(), locale }, run);
+}
+
 export type I18nLocals = Required<Omit<I18nPageData, 'seo'>>;
 
 export interface I18nKeyManifest {
+	/** The keys of each page, by route id. */
 	routes: Record<string, string[]>;
-	/** The keys of the page shown for a URL no route matches: the root layout and error page. */
+	/** The keys of each layout, by the id of its folder (`/`, `/(app)`). The routes under it get them
+	 *  too, and the browser receives them once. */
+	layouts?: Record<string, string[]>;
+	/** The keys of the page shown for a URL no route matches, besides those of the root layout. */
 	notFound?: string[];
 }
 
@@ -40,57 +65,60 @@ export interface I18nHandleOptions {
 	keyManifest?: I18nKeyManifest;
 }
 
-type PrunedEntry = { sources: Dictionary[]; result: Record<LocaleCode, Dictionary> };
+type PrunedEntry = { sources: Dictionary[]; texts: Texts; id?: string };
 
 // How many pruned results a handle keeps. Each costs about 75 bytes per key, so routes × locales
 // of them would reach hundreds of megabytes on a large site; building one again takes well under
 // a millisecond.
 const MAX_PRUNED_ENTRIES = 1000;
+const NO_TEXTS: Dictionary = {};
 
 export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 	const manifest = options.keyManifest ?? builtinManifest;
-	// Pruned dictionaries per route + locale, reused while the source dictionaries are the same
+	// The texts of each page and layout per locale, reused while the source dictionaries are the same
 	// objects (they are, once loaded). The most recently used ones are kept: a Map iterates in
 	// insertion order, so a hit is moved to the end and the first entry is the one to drop.
 	const pruned = new Map<string, PrunedEntry>();
 
-	/** The dictionaries shipped to the browser: the locale's fallback chain, pruned to the keys the
-	 *  route uses when the manifest lists it, each key once. */
-	const deliveredDictionaries = (
+	/** The texts of `keys` in the locale's fallback chain, each key once. `name` tells them apart. */
+	const textsFor = (name: string, keys: string[], code: LocaleCode, config: ResolvedI18nConfig): PrunedEntry => {
+		const chain = fallbackChain(code, config);
+		const sources = chain.map((c) => getCachedDictionary(c) ?? NO_TEXTS);
+		const cacheKey = `${name}\u0000${code}`;
+		let entry = pruned.get(cacheKey);
+		if (entry) pruned.delete(cacheKey);
+		if (entry?.sources.length !== sources.length || entry.sources.some((d, i) => d !== sources[i])) {
+			const dictionaries = Object.fromEntries(chain.map((c, i) => [c, sources[i]]));
+			entry = { sources, texts: pruneDicts(chain, dictionaries, keys) };
+			if (pruned.size >= MAX_PRUNED_ENTRIES) pruned.delete(pruned.keys().next().value!);
+		}
+		pruned.set(cacheKey, entry);
+		return entry;
+	};
+
+	/** The texts a page brings to the browser: every key, when the manifest doesn't list its route. */
+	const deliveredTexts = (
 		code: LocaleCode,
 		routeId: string | null | undefined,
 		config: ResolvedI18nConfig
-	): Record<LocaleCode, Dictionary> => {
-		const chain = fallbackChain(code, config);
-		const dictionaries: Record<LocaleCode, Dictionary> = {};
-		for (const c of chain) {
-			const dict = getCachedDictionary(c);
-			if (dict) dictionaries[c] = dict;
-		}
-		const listed = !routeId
+	): Required<Pick<I18nPageData, 'dictionaries' | 'shared'>> => {
+		const share = (name: string, keys: string[]) => {
+			const entry = textsFor(name, keys, code, config);
+			return { id: (entry.id ??= idOf(entry.texts)), dictionaries: entry.texts };
+		};
+		const own = !routeId
 			? manifest.notFound
 			: Object.hasOwn(manifest.routes, routeId)
 				? manifest.routes[routeId]
 				: undefined;
-		const keys = listed && !listed.includes(ALL_KEYS) ? listed : [ALL_KEYS];
-
-		// Routes that ship every key share one entry per locale.
-		const cacheKey = `${keys[0] === ALL_KEYS ? ALL_KEYS : routeId}\u0000${code}`;
-		const sources = chain.map((c) => dictionaries[c]);
-		const hit = pruned.get(cacheKey);
-		if (hit) pruned.delete(cacheKey);
-		if (
-			hit &&
-			hit.sources.length === sources.length &&
-			hit.sources.every((d, i) => d === sources[i])
-		) {
-			pruned.set(cacheKey, hit);
-			return hit.result;
+		const layouts = layoutsOf(routeId ?? '/', manifest);
+		if (!own || [own, ...layouts.map(([, keys]) => keys)].some((keys) => keys.includes(ALL_KEYS))) {
+			return { dictionaries: {}, shared: [share(ALL_KEYS, [ALL_KEYS])] };
 		}
-		const result = pruneDicts(chain, dictionaries, keys);
-		if (pruned.size >= MAX_PRUNED_ENTRIES) pruned.delete(pruned.keys().next().value!);
-		pruned.set(cacheKey, { sources, result });
-		return result;
+		return {
+			dictionaries: textsFor(`page ${routeId ?? ''}`, own, code, config).texts,
+			shared: layouts.map(([id, keys]) => share(`layout ${id}`, keys))
+		};
 	};
 
 	return async ({ event, resolve }) => {
@@ -122,7 +150,7 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 		event.locals.i18n = {
 			locale: code,
 			rtl,
-			dictionaries: deliveredDictionaries(code, event.route?.id, config)
+			...deliveredTexts(code, event.route?.id, config)
 		};
 
 		const dir = rtl ? 'rtl' : 'ltr';
@@ -148,19 +176,30 @@ export function createI18nHandle(options: I18nHandleOptions = {}): Handle {
 			}
 			throw error;
 		}
-		if (localized) return localizeRedirect(response, event, code, config);
-		return config.mode === 'cookie' ? varyOnLocale(response, config) : response;
+		if (localized) response = await localizeRedirect(response, event, code, config);
+		return withVary(response, event.isDataRequest, config);
 	};
 }
 
-/** Cookie mode: one URL has a page per locale, so a shared cache that keeps pages must be told what
- *  picks it. Data requests are never cached by SvelteKit. */
-function varyOnLocale(response: Response, config: ResolvedI18nConfig): Response {
-	if (!response.headers.get('content-type')?.startsWith('text/html')) return response;
+/** The layouts with texts that a route sits in, outermost first, and their keys. */
+function layoutsOf(routeId: string, { layouts = {} }: I18nKeyManifest): [id: string, keys: string[]][] {
+	const folders = routeId.split('/').slice(1).filter(Boolean);
+	const ids = ['/', ...folders.map((_, i) => '/' + folders.slice(0, i + 1).join('/'))];
+	return ids.flatMap((id) => (Object.hasOwn(layouts, id) && layouts[id].length > 0 ? [[id, layouts[id]]] : []));
+}
+
+/** Tell caches what the response depends on besides its URL: in cookie mode, what picks the locale; for
+ *  a page's data, the texts the browser has. SvelteKit forbids caching the latter, unless a load sets
+ *  its own `cache-control`. */
+function withVary(response: Response, isData: boolean, config: ResolvedI18nConfig): Response {
+	const caching = response.headers.get('cache-control');
+	if (isData ? !caching || caching.includes('no-store') : !response.headers.get('content-type')?.startsWith('text/html')) {
+		return response;
+	}
+	const names = isData ? [HELD_HEADER] : [];
+	if (config.mode === 'cookie') names.push('Cookie', ...(config.detectLocale ? ['Accept-Language'] : []));
 	const vary = (response.headers.get('vary') ?? '').toLowerCase().split(/[\s,]+/);
-	const missing = ['Cookie', ...(config.detectLocale ? ['Accept-Language'] : [])].filter(
-		(name) => !vary.includes('*') && !vary.includes(name.toLowerCase())
-	);
+	const missing = names.filter((name) => !vary.includes('*') && !vary.includes(name.toLowerCase()));
 	if (missing.length === 0) return response;
 	const headers = new Headers(response.headers);
 	headers.append('vary', missing.join(', '));
@@ -173,17 +212,23 @@ function varyOnLocale(response: Response, config: ResolvedI18nConfig): Response 
  *
  *   export const load = (event) => ({ i18n: getI18nPageData(event) });
  *
- * It reads `url`, so SvelteKit re-runs the load on every client navigation and each route's
- * dictionaries reach the browser, and it adds the SEO links for the page.
+ * It reads `url`, so SvelteKit re-runs the load on every client navigation and each route's texts
+ * reach the browser, without those the browser says it has. It adds the SEO links for the page.
  */
-export function getI18nPageData({ locals, url }: Pick<RequestEvent, 'locals' | 'url'>): I18nPageData {
+export function getI18nPageData({
+	locals,
+	url,
+	request,
+	isDataRequest
+}: Pick<RequestEvent, 'locals' | 'url'> & Partial<RequestEvent>): I18nPageData {
 	const i18n = locals.i18n;
 	if (!i18n) {
 		throw new Error(
 			'[svelte-i18n] getI18nPageData(): no `locals.i18n`. Add `createI18nHandle()` to hooks.server.ts.'
 		);
 	}
-	return { ...i18n, seo: getSeoLinks({ url, locale: i18n.locale }) };
+	const shared = isDataRequest && request ? withoutHeld(i18n.shared, request) : i18n.shared;
+	return { ...i18n, shared, seo: getSeoLinks({ url, locale: i18n.locale }) };
 }
 
 /**

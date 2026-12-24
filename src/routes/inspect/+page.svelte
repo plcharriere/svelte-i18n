@@ -25,9 +25,11 @@
 		}
 	);
 	const activeCode = $derived(getCurrentLocale().code);
-	const localeCodes = $derived(Object.keys(i18n.dictionaries ?? {}));
+	// The page's texts, and those of its layouts unless the browser had them from an earlier page.
+	const sent = $derived([i18n, ...(i18n.shared ?? [])].flatMap(({ dictionaries }) => dictionaries ?? []));
+	const localeCodes = $derived([...new Set(sent.flatMap((texts) => Object.keys(texts)))]);
 	const routeId = $derived(page.route.id ?? '/');
-	const bytes = $derived(JSON.stringify(i18n.dictionaries ?? {}).length);
+	const bytes = $derived(JSON.stringify(sent).length);
 </script>
 
 <svelte:head>
@@ -57,7 +59,7 @@
 </section>
 
 {#each localeCodes as code (code)}
-	{@const entries = flatten((i18n.dictionaries ?? {})[code] ?? {})}
+	{@const entries = sent.flatMap((texts) => flatten((texts[code] ?? {}) as Dictionary))}
 	<section class="card">
 		<h2>
 			<code>{code}</code>

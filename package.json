@@ -43,6 +43,10 @@
 			"types": "./dist/server.d.ts",
 			"default": "./dist/server.js"
 		},
+		"./testing": {
+			"types": "./dist/testing.d.ts",
+			"default": "./dist/testing.js"
+		},
 		"./vite": {
 			"types": "./dist/plugin.d.ts",
 			"default": "./dist/plugin.js"

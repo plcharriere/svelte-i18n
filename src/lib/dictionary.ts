@@ -1,7 +1,10 @@
 import { DEV } from 'esm-env';
+import { isLocaleOverridden } from './active-locale.ts';
 import { fallbackChain, getCurrentConfig, hasLocale, isInParentChain } from './config.ts';
+import { textsOf } from './shared-texts.ts';
 import type {
 	Dictionary,
+	I18nPageData,
 	LocaleCode,
 	ResolvedI18nConfig
 } from './types.ts';
@@ -75,7 +78,7 @@ export async function loadDictionary(
 		views.clear();
 		return empty;
 	}
-	if (DEV && typeof window !== 'undefined' && !KEEPS_CLIENT_LOCALES) {
+	if (DEV && typeof window !== 'undefined' && !KEEPS_CLIENT_LOCALES && !isLocaleOverridden()) {
 		notice(
 			'client-locales',
 			`Locale "${code}" was loaded in the browser. The production build leaves the full locale ` +
@@ -153,17 +156,17 @@ function readPath(dict: Dictionary | undefined, path: string[]): string | undefi
 
 const language = (code: LocaleCode) => code.split(/[-_]/)[0].toLowerCase();
 
-/** The first dictionary along `chain` that has `key`, read through `dictionary(code)`. */
+/** The text of `key` in the first locale along `chain` that has it, as `read` finds it. */
 function findEntry(
 	key: string,
 	locale: LocaleCode,
 	chain: LocaleCode[],
-	dictionary: (code: LocaleCode) => Dictionary | undefined,
+	read: (code: LocaleCode, path: string[]) => string | undefined,
 	config: ResolvedI18nConfig
 ): MessageEntry | undefined {
 	const path = key.split('.');
 	for (const owner of chain) {
-		const message = readPath(dictionary(owner), path);
+		const message = read(owner, path);
 		if (message === undefined) continue;
 		return {
 			locale: owner,
@@ -179,7 +182,7 @@ function findEntry(
 	return undefined;
 }
 
-const fromCache = (code: LocaleCode) => cache.get(code);
+const fromCache = (code: LocaleCode, path: string[]) => readPath(cache.get(code), path);
 
 function lookup(
 	key: string,
@@ -208,29 +211,49 @@ export function resolveMessage(
 	return quiet ? entry : report(entry, key, locale, config);
 }
 
-// Lookups into a page's dictionaries, per dictionaries object: they live as long as its page data.
-const pageViews = new WeakMap<Record<LocaleCode, Dictionary>, Map<LocaleCode, LocaleView>>();
+// Lookups into a page's texts, which live as long as its page data.
+type PageView = LocaleView & {
+	read: (code: LocaleCode, path: string[]) => string | undefined;
+	/** A part of the texts was left out, and isn't held here. */
+	lacking: boolean;
+};
+const pageViews = new WeakMap<I18nPageData, PageView>();
+
+function getPageView(page: I18nPageData, config: ResolvedI18nConfig): PageView {
+	let view = pageViews.get(page);
+	if (view) return view;
+	const parts = textsOf(page);
+	const lacking = parts.includes(undefined);
+	const read = (code: LocaleCode, path: string[]) => {
+		for (const texts of parts) {
+			const text = texts && Object.hasOwn(texts, code) ? readPath(texts[code], path) : undefined;
+			if (text !== undefined) return text;
+		}
+		// A part the browser has was left out of this data, and a server load reads it (`parent()`).
+		return lacking ? fromCache(code, path) : undefined;
+	};
+	view = { chain: fallbackChain(page.locale, config), entries: new Map(), read, lacking };
+	pageViews.set(page, view);
+	return view;
+}
 
 /**
- * `resolveMessage` against a page's own dictionaries (its `I18nPageData`) instead of the shared
- * cache, which in the browser may still hold the previous page's (see `t()`, `translator()`).
+ * `resolveMessage` against a page's own texts (its `I18nPageData`) instead of the shared cache, which
+ * in the browser may still hold the previous page's (see `t()`, `translator()`).
  */
 export function resolveMessageIn(
-	dictionaries: Record<LocaleCode, Dictionary>,
+	page: I18nPageData,
 	key: string,
-	locale: LocaleCode,
 	config: ResolvedI18nConfig
 ): MessageEntry | undefined {
-	let byLocale = pageViews.get(dictionaries);
-	if (!byLocale) pageViews.set(dictionaries, (byLocale = new Map()));
-	let view = byLocale.get(locale);
-	if (!view) byLocale.set(locale, (view = { chain: fallbackChain(locale, config), entries: new Map() }));
+	const { locale } = page;
+	const view = getPageView(page, config);
 	let entry = view.entries.get(key);
 	if (!entry) {
-		const read = (code: LocaleCode) =>
-			Object.hasOwn(dictionaries, code) ? dictionaries[code] : undefined;
-		entry = findEntry(key, locale, view.chain, read, config);
+		entry = findEntry(key, locale, view.chain, view.read, config);
 		if (entry) view.entries.set(key, entry);
+		// The key may well be in it, and <I18n /> is about to reload the page.
+		else if (view.lacking && typeof window !== 'undefined') return undefined;
 	}
 	return report(entry, key, locale, config, true);
 }

@@ -30,9 +30,8 @@ export function translator(data: { i18n?: I18nPageData }): Translate {
 		);
 	}
 	const config = getCurrentConfig();
-	const dictionaries = i18n.dictionaries ?? {};
 	return (key, params) => {
-		const entry = resolveMessageIn(dictionaries, key, i18n.locale, config);
+		const entry = resolveMessageIn(i18n, key, config);
 		return entry ? formatMessage(entry.formatLocale, entry.message, params, { key }) : '';
 	};
 }

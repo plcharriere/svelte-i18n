@@ -7,8 +7,12 @@ import {
 	getCachedDictionary,
 	primeDictionary
 } from '../../src/lib/dictionary.ts';
-import { createI18nHandle, getI18nPageData } from '../../src/lib/hooks.ts';
-import { localizeHref } from '../../src/lib/locale.ts';
+import { createI18nHandle, getI18nPageData, withLocale } from '../../src/lib/hooks.ts';
+import { getCurrentLocale, localizeHref } from '../../src/lib/locale.ts';
+import { HELD_HEADER, textsOf } from '../../src/lib/shared-texts.ts';
+import { t } from '../../src/lib/t.svelte.ts';
+import { translator } from '../../src/lib/translator.ts';
+import type { I18nPageData } from '../../src/lib/types.ts';
 
 function makeCookies(initial: Record<string, string> = {}): Cookies {
 	const store = new Map(Object.entries(initial));
@@ -463,14 +467,11 @@ describe('createI18nHandle — path mode', () => {
 		setPathConfig();
 		const event = makeEvent('http://x/fr/about');
 		await callHandle(event);
-		const i18n = (
-			event.locals as {
-				i18n: { locale: string; dictionaries: Record<string, unknown> };
-			}
-		).i18n;
+		const i18n = (event.locals as { i18n: I18nPageData }).i18n;
 		expect(i18n.locale).toBe('fr');
-		expect(Object.keys(i18n.dictionaries)).toContain('fr');
-		expect(Object.keys(i18n.dictionaries)).toContain('en');
+		// No plugin here, so no list of keys: every text, as one part the browser keeps.
+		expect(i18n.dictionaries).toEqual({});
+		expect(Object.keys(i18n.shared![0].dictionaries!)).toEqual(['fr', 'en']);
 	});
 });
 
@@ -732,7 +733,8 @@ describe('createI18nHandle — keyManifest pruning', () => {
 			const event = makeEvent('http://x/fr/nope');
 			(event as unknown as { route: { id: null } }).route = { id: null };
 			await createI18nHandle({ keyManifest })({ event, resolve: (async () => new Response('')) as never });
-			return (event.locals as { i18n: { dictionaries: unknown } }).i18n.dictionaries;
+			const { dictionaries, shared } = (event.locals as { i18n: I18nPageData }).i18n;
+			return shared![0]?.dictionaries ?? dictionaries;
 		};
 		expect(await visit({ routes: { '/': ['nav'] }, notFound: ['gone', 'nav'] })).toEqual({
 			fr: { nav: 'Accueil' },
@@ -764,12 +766,9 @@ describe('createI18nHandle — keyManifest pruning', () => {
 			resolve: (async (evt) =>
 				new Response('', { status: 200 })) as Parameters<typeof handleFn>[0]['resolve']
 		});
-		const dicts = (
-			event.locals as {
-				i18n: { dictionaries: Record<string, Record<string, unknown>> };
-			}
-		).i18n.dictionaries;
-		expect(dicts.en).toEqual({ a: 'A', b: 'B' });
+		const { dictionaries, shared } = (event.locals as { i18n: I18nPageData }).i18n;
+		expect(dictionaries).toEqual({});
+		expect(shared).toEqual([{ id: expect.any(String), dictionaries: { en: { a: 'A', b: 'B' } } }]);
 	});
 
 	it('ships the full dictionary when no route id is set', async () => {
@@ -783,12 +782,9 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		primeDictionary('en', { a: 'A', b: 'B' });
 		const event = makeEvent('http://x/about', { routeId: null });
 		await callHandle(event);
-		const dicts = (
-			event.locals as {
-				i18n: { dictionaries: Record<string, Record<string, unknown>> };
-			}
-		).i18n.dictionaries;
-		expect(dicts.en).toEqual({ a: 'A', b: 'B' });
+		const { dictionaries, shared } = (event.locals as { i18n: I18nPageData }).i18n;
+		expect(dictionaries).toEqual({});
+		expect(shared).toEqual([{ id: expect.any(String), dictionaries: { en: { a: 'A', b: 'B' } } }]);
 	});
 
 	it('ignores Object.prototype keys in manifest.routes', async () => {
@@ -800,9 +796,8 @@ describe('createI18nHandle — keyManifest pruning', () => {
 			event,
 			resolve: (async () => new Response('')) as Parameters<typeof handleFn>[0]['resolve']
 		});
-		const dicts = (event.locals as { i18n: { dictionaries: Record<string, unknown> } }).i18n
-			.dictionaries;
-		expect(dicts.en).toEqual({ a: 'A' });
+		const { shared } = (event.locals as { i18n: I18nPageData }).i18n;
+		expect(shared![0].dictionaries).toEqual({ en: { a: 'A' } });
 	});
 
 	it('invalidates the pruned cache when the fallback chain grows', async () => {
@@ -838,6 +833,87 @@ describe('createI18nHandle — keyManifest pruning', () => {
 		);
 		primeDictionary('es', { b: 'es-b' });
 		expect(await run()).toEqual({ 'en-GB': {}, en: { a: 'en-a' }, es: { b: 'es-b' } });
+	});
+});
+
+describe('the texts of the layouts', () => {
+	const keyManifest = {
+		routes: { '/': ['home'], '/(app)/cart': ['cart'], '/(app)/cart/pay': ['pay'], '/any': ['*'] },
+		layouts: { '/': ['nav', 'gone'], '/(app)': ['menu'], '/(app)/cart': [], '/(apple)': ['no'] },
+		notFound: []
+	};
+	const texts = (tag: string) =>
+		Object.fromEntries(['home', 'cart', 'pay', 'nav', 'gone', 'menu', 'no', 'unused'].map((key) => [key, `${key} ${tag}`]));
+
+	beforeEach(() => {
+		setCurrentConfig(normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: {}, fr: {} } }));
+		primeDictionary('en', texts('en'));
+		primeDictionary('fr', texts('fr'));
+	});
+
+	/** What the root layout sends for a route, to a browser that has the parts `held`. */
+	async function visit(routeId: string | null, { url = 'http://x/fr/', held = [] as string[], handle = createI18nHandle({ keyManifest }), isData = true } = {}) {
+		const event = makeEvent(url, { routeId });
+		Object.assign(event, {
+			route: { id: routeId },
+			isDataRequest: isData,
+			request: new Request(url, { headers: held.length ? { [HELD_HEADER]: held.join() } : {} })
+		});
+		let data!: I18nPageData;
+		const response = await handle({
+			event,
+			resolve: (async () => {
+				data = getI18nPageData(event);
+				return new Response('{}', { headers: { 'content-type': 'application/json', 'cache-control': 'public' } });
+			}) as never
+		});
+		return { ...data, shared: data.shared!, response, keys: textsOf(data).map((part) => Object.keys(part?.fr ?? {})) };
+	}
+
+	it('come apart from the page, one part per layout above it', async () => {
+		expect((await visit('/')).keys).toEqual([['home'], ['nav', 'gone']]);
+		expect((await visit('/(app)/cart')).keys).toEqual([['cart'], ['nav', 'gone'], ['menu']]);
+		expect((await visit('/(app)/cart/pay')).keys).toEqual([['pay'], ['nav', 'gone'], ['menu']]);
+		expect((await visit(null)).keys).toEqual([[], ['nav', 'gone']]);
+		const all = await visit('/any');
+		expect(all.dictionaries).toEqual({});
+		expect(all.shared).toHaveLength(1);
+		expect(all.keys[1]).toHaveLength(8);
+	});
+
+	it("are left out of a page's data when the browser says it has them", async () => {
+		const { shared } = await visit('/(app)/cart');
+		const [root, app] = shared.map(({ id }) => id);
+		const next = await visit('/(app)/cart/pay', { held: [root, 'other', app] });
+		expect(next.shared).toEqual([{ id: root }, { id: app }]);
+		expect(next.dictionaries).toEqual({ fr: { pay: 'pay fr' }, en: {} });
+		expect((await visit('/', { held: [app] })).shared[0].dictionaries).toBeDefined();
+		// Never out of a page itself: a browser that opens it has nothing yet.
+		expect((await visit('/(app)/cart', { held: [root, app], isData: false })).shared).toEqual(shared);
+	});
+
+	it('are sent again when anything in them differs: the locale, a text, a key', async () => {
+		const { shared } = await visit('/');
+		const held = [shared[0].id];
+		expect((await visit('/', { held, url: 'http://x/' })).shared[0].dictionaries).toBeDefined();
+		const changed = { routes: keyManifest.routes, layouts: { '/': ['nav'] } };
+		expect((await visit('/', { held, handle: createI18nHandle({ keyManifest: changed }) })).shared[0].dictionaries).toBeDefined();
+		primeDictionary('fr', { ...texts('fr'), nav: 'other' });
+		expect((await visit('/', { held })).shared[0].dictionaries).toBeDefined();
+		// Another server gives the same texts the same id.
+		primeDictionary('fr', texts('fr'));
+		expect((await visit('/', { held, handle: createI18nHandle({ keyManifest }) })).shared).toEqual([{ id: held[0] }]);
+	});
+
+	it('tell caches so, if a load lets them keep the data', async () => {
+		expect((await visit('/')).response.headers.get('vary')).toBe(HELD_HEADER);
+	});
+
+	it('are found by a server load through parent(), even left out', async () => {
+		const { shared } = await visit('/');
+		const { response: _, keys: __, ...i18n } = await visit('/', { held: [shared[0].id] });
+		const t = translator({ i18n });
+		expect([t('home'), t('nav')]).toEqual(['home fr', 'nav fr']);
 	});
 });
 
@@ -1114,5 +1190,43 @@ describe('getI18nPageData', () => {
 		expect(() => getI18nPageData({ locals: {} as never, url: new URL('http://x/') })).toThrow(
 			/createI18nHandle/
 		);
+	});
+});
+
+describe('withLocale()', () => {
+	const load = (hello: string) => vi.fn(async () => ({ default: { hello } }));
+	beforeEach(() => {
+		clearDictionaryCache();
+		setCurrentConfig(
+			normalizeConfig({ mode: 'path', defaultLocale: 'en', locales: { en: { load: load('Hello') }, fr: { load: load('Bonjour') } } })
+		);
+	});
+
+	it("runs code in another locale than the visitor's, then gives theirs back", async () => {
+		const seen: unknown[] = [];
+		await createI18nHandle()({
+			event: makeEvent('http://x/about'),
+			resolve: (async () => {
+				const read = () => [t('hello'), getCurrentLocale().code, localizeHref('/cart')];
+				seen.push(read());
+				const mail = withLocale('fr', async () => {
+					await new Promise((resolve) => setTimeout(resolve, 5));
+					return read();
+				});
+				seen.push(read(), await mail, read());
+				return new Response('');
+			}) as never
+		});
+		const [en, fr] = [['Hello', 'en', '/cart'], ['Bonjour', 'fr', '/fr/cart']];
+		expect(seen).toEqual([en, en, fr, en]);
+	});
+
+	it('works outside a request, and gives the default locale for one the app lacks', async () => {
+		expect(await withLocale('fr', () => t('hello'))).toBe('Bonjour');
+		const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(await withLocale('de', () => t('hello'))).toBe('Hello');
+		expect(warned.mock.calls[0][0]).toContain('unknown-locale');
+		warned.mockRestore();
+		await expect(withLocale('fr', () => { throw new Error('mail'); })).rejects.toThrow('mail');
 	});
 });

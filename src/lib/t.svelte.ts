@@ -59,7 +59,7 @@ function find(key: string): MessageEntry | undefined {
 	// In the browser: the rendered page's own locale and dictionaries (see client.svelte.ts).
 	const page = getClientPageData();
 	if (page?.dictionaries) {
-		return resolveMessageIn(page.dictionaries, key, page.locale, config);
+		return resolveMessageIn(page, key, config);
 	}
 	const active = getActiveLocale();
 	// A t() that runs in the browser before the page data carries a locale has nothing to look

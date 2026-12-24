@@ -520,6 +520,8 @@ The library must expose utilities for reading and changing the active locale.
 - `getCurrentLocale()` must return the current locale definition for the active locale.
 - `getLocales()` must return all configured locales together with their definitions.
 - `localizeHref(href, locale?)` must return the URL of a root-relative app path in the given locale (default: the active one): prefixed in `path` mode (replacing any locale prefix), with `?lang=` in `cookie` mode and on the locale's own domain in `domain` mode when the locale isn't the active one. In `path` mode, the default locale's URL must name it (`/en/about`) when another locale is active, unless `defaultLocalePath` is `'404'`, so it isn't localized back. In `cookie` mode, a `?lang=` naming another locale must be dropped for the active one. Other hrefs must be returned unchanged.
+- `withLocale(code, run)`, from the server entry, must run `run` with `code` as the active locale and its texts loaded, across asynchronous work, inside a request or out of one, and leave the rest of the request as it was. An unknown code must give the default locale, with an `unknown-locale` warning.
+- `setTestLocale(code)`, from the testing entry, must load the locale's texts and make it the active one for the whole process, whatever the page or request says, re-rendering mounted components. Without a code, it must undo that. An unknown code must reject.
 - `translator(data)` must return a `t()` bound to a page's i18n data (its locale and delivered dictionaries), for universal loads, which run in the browser before `<I18n />` adopts the new page's data.
 
 ### API Shape Example
@@ -924,6 +926,7 @@ The library must support validation and document-level locale integration.
 - Missing texts of a variant must not be reported: it shows its parent's. A param declared by any locale's `typed<{ … }>()` for that key must be accepted in all. Where the declared names can't be told (`typed<Params>()`), params must not be reported as unknown.
 - `check: 'error'` must make the build fail on them, except on a translation that only leaves out a param or a tag. `check: false` must turn the check off. The default must only report.
 - A config that can't run on its own must give a warning (a failure with `'error'`), and a locale that can't be loaded must not prevent checking the others.
+- The plugin must also warn, with file and line, of the `t()` calls that run only when their file loads or their component is created, in every app file the build or the dev server handles, server files included: once for all at the end of a build, and as files are read in development. Calls in functions, getters, classes and `$derived`, and a `$state`'s own first value, must not count, nor must one the plugin isn't sure of. They must never fail a build, and `check: false` must turn this off.
 
 ### Warning Codes
 
@@ -937,7 +940,7 @@ Diagnostics are prefixed `[svelte-i18n] <code>:`. Per-render ones are reported o
 | `icu-error` | ICU formatting failed; `t()` returns `''`, and `<T>` shows the message as plain text. |
 | `missing-tag` | `<T>` has no snippet for a tag of its message; the tag's content is shown alone. |
 | `missing-loader` | A root locale (no `parent`) has no `load`. A variant without one is treated as empty, silently. |
-| `unknown-locale` | `setLocale()` was called with an unconfigured code. |
+| `unknown-locale` | `setLocale()` or `withLocale()` was called with an unconfigured code. |
 | `no-domain-mapping` | Domain mode: `setLocale()` to a locale with no domain of its own. |
 | `dotted-schema-key` | A locale file uses a dotted property name instead of nested objects. |
 | `quoted-placeholder` | A message has an apostrophe right before a placeholder (`d'{count}`), which ICU reads as a quote. Development only. |
@@ -1061,9 +1064,12 @@ The library may ship, on each request, only the translation keys statically refe
 - Installing the plugin must not require additional wiring in `hooks.server.ts`. The consumer's `createI18nHandle()` call with no arguments must automatically pick up the manifest.
 - Consumers must be able to override or supply their own manifest by passing `keyManifest` to `createI18nHandle()`.
 - Scoping must apply in development as in production, also when the library is installed from npm and an adapter pre-bundles server dependencies.
-- When a manifest is available, the server handle must prune `event.locals.i18n.dictionaries` to only the keys the active route statically references.
+- When a manifest is available, the server handle must prune `event.locals.i18n` to only the keys the active route statically references.
+- The manifest must list the keys of each layout (with its error page and universal load) once, by the id of its folder, and for each route those that no layout above it has.
+- The texts of a layout must reach the browser once per locale and page load: they come as parts apart from the page's own (`shared`), each with an id made from its content. The browser must keep them, and name the ones it has in an `x-svelte-i18n-held` header on SvelteKit's data requests. `getI18nPageData(event)` must leave those out, and send everything to a browser that names none, when a page itself is requested, and while prerendering. A route that needs every key must get them as one such part.
+- A browser that receives data without a part it doesn't have (a cached answer to another one) must reload the page, without reporting missing keys. Data responses that a load made cacheable must vary on that header, and on what picks the locale in cookie mode.
 - Pruning must be fallback-aware: each locale in the fallback chain must ship only the keys its descendant locale is missing. When the active locale is complete for a route, its ancestor locales must ship as empty subsets.
-- URLs no route matches (404) must ship the keys of the root layout and root error page, listed in the manifest as `notFound`.
+- URLs no route matches (404) must ship the keys of the root layout and root error page, listed in the manifest under the root folder. A manifest of the consumer's can add keys as `notFound`.
 - Routes not present in the manifest must ship every key. The library must never refuse to render a route because its keys were not enumerated at build time.
 - Whatever is shipped, each key must ship once, from the first locale of the chain that has a text for it, and `t()` must find in it exactly what it would find in the full dictionaries.
 - With the plugin, the manifest and the locale files imported by the file that calls `createI18n()` must not be part of the browser build, unless `clientLocales: true` asks for the locale files. Other imports of files in the locale directory must be left alone. Without the locale files, `loadDictionary()` and `loadChain()` must reject in the browser with an error naming that option, and give a notice in development. A browser build that left no locale file out must produce a warning.

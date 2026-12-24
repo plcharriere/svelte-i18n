@@ -159,7 +159,11 @@ export type SeoLinks = {
 export type I18nPageData = {
 	locale: LocaleCode;
 	rtl?: boolean;
+	/** The texts of the page, without those in `shared`. */
 	dictionaries?: Record<LocaleCode, Dictionary>;
+	/** The texts of the layouts it sits in. The browser keeps them, so in the data of the next pages a
+	 *  part it already has comes without its texts. */
+	shared?: { id: string; dictionaries?: Record<LocaleCode, Dictionary> }[];
 	seo?: SeoLinks;
 };
 
