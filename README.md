@@ -229,7 +229,15 @@ Done. `/` renders English, `/fr` renders French, `setLocale('fr')` client-naviga
 
 The locale helpers (`setLocale` and friends) are re-exported standalone from `@plcharriere/svelte-i18n` with loose `string` typing — use those if you don't need locale-code type-checking.
 
-Server entry (`@plcharriere/svelte-i18n/server`): `createI18nHandle({ keyManifest? })`, and `getI18nPageData(event)` for the root `+layout.server.ts` load.
+Server entry (`@plcharriere/svelte-i18n/server`):
+
+| Export | Purpose |
+| --- | --- |
+| `createI18nHandle({ keyManifest? })` | The handle of `hooks.server.ts`. |
+| `getI18nPageData(event)` | The data of the root `+layout.server.ts` load. |
+| `withLocale(code, run)` | Run code in another locale than the visitor's. See [Another reader's language](#another-readers-language). |
+
+Testing entry (`@plcharriere/svelte-i18n/testing`): `setTestLocale(code)`. See [Tests](#tests).
 
 Vite entry (`@plcharriere/svelte-i18n/vite`): `svelteI18n({ routesDir?, localesDir?, aliases?, clientLocales?, localeAssets?, check? })` — see [Per-route scoping](#per-route-scoping), [Texts in static files](#texts-in-static-files) and [Checking the translations](#checking-the-translations).
 
@@ -351,7 +359,7 @@ createI18n({
 
 ## Per-route scoping
 
-By default every request ships the full dictionary for the active locale plus its fallback chain. For a marketing + app + admin codebase that's wasteful — visitors to `/` don't need the admin strings, and ungated copy shouldn't leak via view-source.
+By default every visitor receives the full dictionary for the active locale plus its fallback chain. For a marketing + app + admin codebase that's wasteful — visitors to `/` don't need the admin strings, and ungated copy shouldn't leak via view-source.
 
 Opt into per-route pruning by adding the Vite plugin:
 
@@ -388,6 +396,10 @@ Your config and your types don't change, and pages get the same texts. It's for 
 - The adapter must support SvelteKit's [`read()`](https://svelte.dev/docs/kit/$app-server#read). In development, nothing changes.
 
 ### What each page ships
+
+**Each text travels once.** The first page brings its own texts and those of its layouts. The browser keeps the layouts' texts, and tells the server so with each navigation, which then only brings the new page's own. Switching language, or deploying new texts, sends them again. This needs no setup, and works without the plugin too: the full dictionary is then sent once instead of with each page. In development, every navigation brings everything.
+
+In the page data, `page.data.i18n.dictionaries` holds the page's own texts and `shared` those of its layouts, as `{ id, dictionaries? }`: without `dictionaries` when the browser had them.
 
 **Unmatched URLs** (404) ship what the root layout and root `+error.svelte` use. A route that needs every key, and any route without the plugin, gets each key once: a complete `fr` ships no English.
 
@@ -428,6 +440,7 @@ With the Vite plugin, each build compares your locales with the default one:
 - By default it only reports. `svelteI18n({ check: 'error' })` makes the build fail, for example in CI; `check: false` turns it off. A text that only leaves out a param or a tag never fails a build: it can be meant.
 - A variant can miss texts, since it shows its parent's. A locale can use a param of its own if its `typed<{ … }>()` declares it: `t()` then requires it.
 - Tags are compared in the messages that `<T>` shows.
+- It also lists the `t()` calls that run only once and keep their first language (see [the gotcha](#gotcha-reactivity)), in development too. They never fail a build, and `check: false` hides them.
 - The check runs the file that calls `createI18n()` and your locale files. Where those import SvelteKit's modules (`$app/…`, `$env/…`), they get `undefined`.
 
 ## Universal loads
@@ -448,6 +461,31 @@ In the root `+layout.ts`, pass its `data` instead: `translator(data)`. A locale 
 
 A `redirect()` thrown by a universal load during a client navigation is followed by SvelteKit directly, so the library can't localize it. In path mode, localize it yourself: `redirect(307, localizeHref('/login'))`. Server loads, actions and endpoints are localized for you.
 
+## Another reader's language
+
+On the server, `t()` speaks the visitor's language. For an e-mail to someone else, or a job with no visitor at all, `withLocale()` runs code in the language you give:
+
+```ts
+import { withLocale } from '@plcharriere/svelte-i18n/server';
+
+const subject = await withLocale(member.locale, () => t('invite.subject', { team }));
+```
+
+It loads that locale's texts, and `localizeHref()` and `getCurrentLocale()` follow it too, across `await`s. A locale your app doesn't have gives the default one, with a warning.
+
+## Tests
+
+Without a page or a request, `t()` gives the default locale. `setTestLocale()` picks another, for components and server code alike, until the next call:
+
+```ts
+import '../src/i18n'; // the file that calls createI18n()
+import { setTestLocale } from '@plcharriere/svelte-i18n/testing';
+
+beforeAll(() => setTestLocale('fr'));
+```
+
+It loads the locale's texts, so await it. A component that's already mounted follows the change.
+
 ## Gotcha: reactivity
 
 `t()` is reactive only if you don't capture it.
@@ -467,7 +505,22 @@ A `redirect()` thrown by a universal load during a client navigation is followed
 <button>{t('cart.addToCart')}</button>
 ```
 
-Svelte 5 flags the broken pattern with a `state_referenced_locally` warning. Listen to it: wrap in `$derived` or call `t()` inline in the template.
+Neither Svelte nor TypeScript warns about the first form. The Vite plugin does, in development and at the end of a build, with the file and line.
+
+Outside a component's instance script (in a `.ts` file, or in `<script module>`), a captured text is worse: the server runs that line once, for everyone. The text stays in the language of the first visitor who needed it, or in the default one, whatever the others use. Make it a function, called where the text is shown:
+
+```ts
+// ❌ one language for every visitor
+export const columns = [{ id: 'name', label: t('users.name') }];
+
+// ✅ the visitor's language
+export const columns = () => [{ id: 'name', label: t('users.name') }];
+
+// ✅ too, and the code that uses it doesn't change
+export const columns = [{ id: 'name', get label() { return t('users.name'); } }];
+```
+
+With a getter, read it late too: `{ ...column }` or `const { label } = column` in a file's top level takes the text once and for all, and the plugin can't see it.
 
 ## Details
 

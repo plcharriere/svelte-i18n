@@ -622,3 +622,82 @@ export function scanKeys(
 	}
 	return { keys, tagged, dynamic };
 }
+
+// --- Calls that run once -------------------------------------------------------------------------
+
+export type OnceCall = {
+	line: number;
+	/** Run when the file loads, for every visitor, or when a component is created. */
+	scope: 'module' | 'component';
+};
+
+// Code before a `{` that opens an object, a pattern of `let { … } =`, a template's `${…}` or the body of
+// an arrow function. Any other opens the body of another function, a class or a block.
+const OBJECT_RE = /(?:[=(,[:?&|$]|=>|\.\.\.|\b(?:return|default|let|const|var))$/;
+// These call the function they're given at once: `DAYS.map((days) => ({ label: t('…', { days }) }))`.
+const AT_ONCE_RE = /\.(?:map|flatMap|forEach|reduce)\s*(?:<[^()]*>)?$/;
+// Svelte runs what these are given again when the language changes.
+const REACTIVE_RE = /\$(?:derived|effect|inspect)(?:\.\w+)?\s*(?:<[^()]*>)?$/;
+// Code after the `)` that closes a function's parameters: their defaults run with it.
+const AFTER_PARAMS_RE = /^\s*(?:=>|\{|:[^;=]*(?:=>|\{))/;
+const STATEMENT_RE = /^\s*(?:export|import|const|let|var|function|class|type|interface|if|for|await)\b/;
+
+/** Whether what's at `at` runs along with the code around it, from `first`: not in a function, whatever
+ *  runs that one. When that isn't certain, it's taken for a function's. */
+function runsOnce(code: string, first: number, at: number): boolean {
+	let depth = 0;
+	let nested = 0;
+	// Past a `,`, a `;` or the start of a statement, an arrow before it isn't about this one.
+	let apart = false;
+	let inArrow = false;
+	for (let i = at - 1; i >= first; i--) {
+		const c = code[i];
+		if (')]}'.includes(c)) depth++;
+		else if ('([{'.includes(c) && depth > 0) depth--;
+		else if ('([{'.includes(c)) {
+			const before = code.slice(Math.max(first, i - 80), i).trimEnd();
+			if (c === '{' && !OBJECT_RE.test(before)) return false;
+			if (inArrow && !(c === '(' && AT_ONCE_RE.test(before))) return false;
+			if (c === '(') {
+				if (REACTIVE_RE.test(before)) return false;
+				// `$state(t('…'))`: a first value, for something that changes on its own.
+				if (nested === 0 && /\$state(?:\.raw)?\s*(?:<[^()]*>)?$/.test(before)) return false;
+				const close = closing(code, i, code.length);
+				if (AFTER_PARAMS_RE.test(code.slice(close + 1, close + 200))) return false;
+			}
+			nested++;
+			apart = inArrow = false;
+		} else if (depth > 0) continue;
+		else if (c === ',' || c === ';') apart = true;
+		else if (c === '\n' && STATEMENT_RE.test(code.slice(i, i + 40))) apart = true;
+		else if (c === '>' && code[i - 1] === '=' && !apart) inArrow = true;
+	}
+	return !inArrow;
+}
+
+/** The `t()` calls that run when their file loads or their component is created, and never again: the
+ *  text they give stays in the language of that moment. */
+export function onceCalls({ texts: [src], code, bindings, blocks }: Source, names: Names): OnceCall[] {
+	const known = new Set<string>();
+	for (const { from, to, origin, owner } of bindings) {
+		if (owner !== undefined && !names.instance.has(owner)) continue;
+		if (names.t.has(from) && (origin === 'import' || origin === 'property')) known.add(to);
+	}
+	const called = [...(known.size > 0 ? [oneOf(known)] : []), `(?:${oneOf(names.instance)})\\s*\\.\\s*t`];
+	const calls = new RegExp(`(?<![\\w$.])(?:${called.join('|')})\\s*(?:<[^<>()]*>\\s*)?\\(`, 'g');
+	const scripts: { start: number; end: number; scope: OnceCall['scope'] }[] = [];
+	if (!blocks) scripts.push({ start: 0, end: code.length, scope: 'module' });
+	else {
+		for (const m of src.matchAll(SCRIPT_RE)) {
+			const start = m.index + m[0].indexOf('>') + 1;
+			const scope = /^<script\b[^>]*\smodule\b/.test(m[0]) ? 'module' : 'component';
+			scripts.push({ start, end: m.index + m[0].length - '</script>'.length, scope });
+		}
+	}
+	return scripts.flatMap(({ start, end, scope }) =>
+		[...code.slice(start, end).matchAll(calls)]
+			.map((m) => start + m.index)
+			.filter((at) => runsOnce(code, start, at))
+			.map((at) => ({ line: src.slice(0, at).split('\n').length, scope }))
+	);
+}

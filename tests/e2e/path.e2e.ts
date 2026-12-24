@@ -48,6 +48,48 @@ test('a page ships the texts it uses, and the unused ones are nowhere', async ({
 	expect(files.join()).not.toMatch(/UNUSED|Qui sommes-nous/);
 });
 
+test("the layout's texts are sent once per language", async ({ page }) => {
+	const received: string[] = [];
+	page.on('response', async (response) => {
+		if (response.url().includes('__data.json')) received.push(await response.text());
+	});
+	const lastData = async (count: number) => {
+		await expect(() => expect(received).toHaveLength(count)).toPass();
+		return received[count - 1];
+	};
+	await open(page, '/fr');
+	await page.click('#about');
+	await expect(page.locator('h1')).toHaveText('Qui sommes-nous');
+	expect(await lastData(1)).toContain('Qui sommes-nous');
+	expect(received[0]).not.toContain('Accueil');
+	await expect(page.locator('#home')).toHaveText('Accueil');
+
+	await page.click('#to-ar');
+	await expect(page.locator('h1')).toHaveText('من نحن');
+	expect(await lastData(2)).toContain('الرئيسية');
+	await expect(page.locator('#home')).toHaveText('الرئيسية');
+
+	await page.click('#to-fr');
+	await expect(page.locator('h1')).toHaveText('Qui sommes-nous');
+	expect(await lastData(3)).not.toContain('Accueil');
+	await expect(page.locator('#home')).toHaveText('Accueil');
+	expect(await clicks(page)).toBe('1');
+});
+
+test("a page given another browser's data, by a cache, gets its texts by reloading", async ({ page, request }) => {
+	const data = await (await request.get('/ar/about/__data.json')).text();
+	const id = /\{"id":\d+,"dictionaries":\d+\},"(\w+)"/.exec(data)![1];
+	await page.route('**/__data.json*', async (route) => {
+		await route.continue({ headers: { ...route.request().headers(), 'x-svelte-i18n-held': id } });
+	});
+	await open(page, '/fr/about');
+	await page.click('#to-ar');
+	await expect(page.locator('#home')).toHaveText('الرئيسية');
+	await expect(page.locator('h1')).toHaveText('من نحن');
+	await expect(page).toHaveURL('/ar/about');
+	await expect(page.locator('#click')).toHaveText('0');
+});
+
 test('a date reads the same on the server and in the browser', async ({ page, request }) => {
 	const html = await (await request.get('/en-GB')).text();
 	expect(html).toContain('5 Nov 2026');

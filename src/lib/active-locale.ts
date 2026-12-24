@@ -2,12 +2,13 @@ import type { I18nPageData, LocaleCode } from './types.ts';
 
 type Accessor = () => LocaleCode | undefined;
 type PageAccessor = () => I18nPageData | undefined;
-type RequestAccessor = () => { path: string; host: string } | undefined;
+type RequestAccessor = () => { path?: string; host?: string } | undefined;
 
 let clientAccessor: Accessor | null = null;
 let serverAccessor: Accessor | null = null;
 let clientPage: PageAccessor | null = null;
 let serverRequest: RequestAccessor | null = null;
+let testLocale: LocaleCode | undefined;
 
 export function setClientLocaleAccessor(fn: Accessor): void {
 	clientAccessor = fn;
@@ -40,12 +41,19 @@ export function setClientPageAccessor(fn: PageAccessor): void {
 
 /** In the browser, the i18n data of the page being rendered; `undefined` on the server. */
 export function getClientPageData(): I18nPageData | undefined {
-	return clientPage?.();
+	return testLocale !== undefined ? undefined : clientPage?.();
 }
 
 export function getActiveLocale(): LocaleCode | undefined {
-	return clientAccessor?.() ?? serverAccessor?.();
+	return testLocale ?? clientAccessor?.() ?? serverAccessor?.();
 }
+
+/** In tests: the locale to use whatever the page or the request says. */
+export function overrideLocale(code: LocaleCode | undefined): void {
+	testLocale = code;
+}
+
+export const isLocaleOverridden = (): boolean => testLocale !== undefined;
 
 /** In the browser, while the page data carries no locale yet. */
 export function isClientLocalePending(): boolean {

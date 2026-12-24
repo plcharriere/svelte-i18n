@@ -193,12 +193,13 @@ describe('pruneDicts — what t() finds', () => {
 			const full = { 'pt-BR': make(0, 'br'), pt: make(0, 'pt'), en: make(0, 'en') };
 			const some = every.filter(() => rand() < 0.2);
 			for (const keys of [['*'], some, some.map((k) => k + '.*')]) {
-				const shipped = pruneDicts(chain, full, keys);
+				const page = (dictionaries: Record<string, Dictionary>) => ({ locale: 'pt-BR', dictionaries });
+				const [whole, shipped] = [page(full), page(pruneDicts(chain, full, keys))];
 				const read = keys[0] === '*' ? every : keys.some((k) => k.endsWith('*')) ? every.filter((k) => keys.some((p) => k.startsWith(p.slice(0, -1)))) : keys;
 				for (const key of read) {
-					const want = resolveMessageIn(full, key, 'pt-BR', config)?.message;
+					const want = resolveMessageIn(whole, key, config)?.message;
 					if (want !== undefined) found++;
-					expect([key, resolveMessageIn(shipped, key, 'pt-BR', config)?.message]).toEqual([key, want]);
+					expect([key, resolveMessageIn(shipped, key, config)?.message]).toEqual([key, want]);
 				}
 			}
 		}

@@ -8,6 +8,7 @@ import { listenForTabSwitches, saveFollowedLocale } from './client-sync.ts';
 import { peekCurrentConfig } from './config.ts';
 import { isInterceptionSuspended } from './intercept.ts';
 import { languageTag } from './intl-locale.ts';
+import { announceHeldTexts, textsOf } from './shared-texts.ts';
 import type { I18nPageData } from './types.ts';
 import { notice } from './warnings.ts';
 
@@ -22,6 +23,8 @@ if (typeof window !== 'undefined') {
 	setClientPageAccessor(pageI18n);
 	setClientLocaleAccessor(() => pageI18n()?.locale);
 	listenForDevReloads();
+	// In development, SvelteKit makes these requests its own way: they bring everything.
+	if (!DEV) announceHeldTexts();
 }
 
 /** Called by <I18n />: keep the document and its links in step with the page. */
@@ -31,6 +34,11 @@ export function setupI18n(read: () => I18nPageData): void {
 	const data = $derived(read());
 	const locale = $derived(data.locale);
 	const rtl = $derived(data.rtl ?? false);
+
+	// Texts left out for a browser that had them, in an answer that a cache then gave this one.
+	$effect(() => {
+		if (textsOf(data).includes(undefined)) window.location.reload();
+	});
 
 	$effect(() => {
 		document.documentElement.lang = languageTag(locale);
