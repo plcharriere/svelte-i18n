@@ -13,7 +13,8 @@ import type { LocaleCode } from './types.ts';
  *
  *   beforeAll(() => setTestLocale('fr'));
  *
- * Without a locale, the page or the request decides again.
+ * Once a locale's texts are loaded, going back to it applies at once, without awaiting. Without a
+ * locale, the page or the request decides again.
  */
 export async function setTestLocale(code?: LocaleCode): Promise<void> {
 	const config = getCurrentConfig();
@@ -22,6 +23,8 @@ export async function setTestLocale(code?: LocaleCode): Promise<void> {
 		throw new Error(`[svelte-i18n] setTestLocale(): no locale "${code}" in your config (${known}).`);
 	}
 	overrideLocale(code);
-	if (code !== undefined) await loadChain(code, config);
+	bumpTranslationRevision();
+	if (code === undefined) return;
+	await loadChain(code, config);
 	bumpTranslationRevision();
 }

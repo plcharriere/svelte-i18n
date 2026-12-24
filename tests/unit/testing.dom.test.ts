@@ -29,6 +29,10 @@ it('sets the locale of a component without a page, and changes it in place', asy
 	await setTestLocale('en');
 	flushSync();
 	expect(shown()).toBe('1 items');
+	// Loaded already: no need to wait.
+	void setTestLocale('fr');
+	flushSync();
+	expect(shown()).toBe('1 articles');
 	await unmount(app);
 });
 

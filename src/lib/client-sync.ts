@@ -18,16 +18,20 @@ export function writeLocaleCookie(code: LocaleCode, config: ResolvedI18nConfig):
 		(window.location.protocol === 'https:' ? '; Secure' : '');
 }
 
-/** Cookie mode: get the page again once the cookie has changed. A `?lang=` in its URL would win over
- *  the cookie, so it goes. */
-export async function refetchPage(): Promise<void> {
-	// A page on its way was asked for with the old cookie, and would replace the one refetched here:
-	// let it arrive first. It can redirect, or give way to another one.
+/** Wait for the page on its way, if any. It can redirect, or give way to another one. */
+async function pageArrived(): Promise<void> {
 	const pending = () => untrack(() => navigating.complete);
 	for (let last, next = pending(); next && next !== last; next = pending()) {
 		last = next;
 		await next.catch(() => {});
 	}
+}
+
+/** Cookie mode: get the page again once the cookie has changed. A `?lang=` in its URL would win over
+ *  the cookie, so it goes. */
+export async function refetchPage(): Promise<void> {
+	// A page on its way was asked for with the old cookie, and would replace the one refetched here.
+	await pageArrived();
 	const url = new URL(window.location.href);
 	const named = url.searchParams.has('lang');
 	url.searchParams.delete('lang');
@@ -45,12 +49,19 @@ export async function refetchPage(): Promise<void> {
  * it, as it does for a page load: SvelteKit asks for the same data when a link is only hovered. This
  * runs once a navigation has started, and before a page that redirects asks for the next one.
  */
-export function saveFollowedLocale(): void {
+export function saveFollowedLocale(current: () => LocaleCode | undefined): void {
 	const config = peekCurrentConfig();
 	const to = navigating.to;
 	if (config?.mode !== 'cookie' || !to?.route.id) return; // no route: a page load
 	const code = to.url.searchParams.get('lang');
-	if (hasLocale(config, code)) writeLocaleCookie(code, config);
+	if (!hasLocale(config, code)) return;
+	writeLocaleCookie(code, config);
+	// A page that redirects back to the one the link is on gives SvelteKit nothing to load.
+	const before = untrack(current);
+	if (code === before) return;
+	pageArrived().then(() => {
+		if (untrack(current) === before) return refetchPage();
+	});
 }
 
 /**

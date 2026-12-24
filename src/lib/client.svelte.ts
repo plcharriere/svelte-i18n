@@ -78,6 +78,6 @@ export function setupI18n(read: () => I18nPageData): void {
 		goto(target);
 	});
 
-	$effect(saveFollowedLocale);
+	$effect(() => saveFollowedLocale(() => locale));
 	$effect(() => listenForTabSwitches(() => locale));
 }

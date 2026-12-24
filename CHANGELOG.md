@@ -10,6 +10,7 @@
 ### Added
 
 - **A navigation only brings the new page's own texts.** The layouts' were sent again with every page; the browser now keeps them. Nothing to set up.
+- **A change of the query alone, such as `?sort=price`, no longer asks the server for the page's texts,** in cookie and domain mode.
 - **The plugin points at `t()` calls that run only once**, such as `const label = t('…')` or `export const TABS = [{ label: t('…') }]`, whose text keeps its first language. In a file outside components, that's the first visitor's, for everyone.
 - `withLocale(code, run)`, on the server: `t()` in another language than the visitor's, for e-mails and jobs.
 - `setTestLocale(code)`, from `@plcharriere/svelte-i18n/testing`.
@@ -18,6 +19,7 @@
 
 - **Routes no longer ship every text by mistake.** The build took `{#if a}{t('x')}{:else}<List render={row => row.name} />{/if}`, or `{a ? t('x') : name}` before such an arrow function, for a `t` it couldn't follow. `const tr = s.t` no longer counts either, unless `s` is an i18n instance or an import.
 - **Keys no longer go missing without a warning** in the same places: a `t` handed on in one `{…}` (`menu(t)`, `<Child {t} />`) could be hidden by an arrow function in another.
+- In cookie mode, a link with `?lang=` to a page that redirects back to the current one changed the cookie but not the page.
 - The list of keys per route repeated those of the layouts for each route, which could add megabytes to the server code of a large app.
 - The README said Svelte warns about `const label = t('…')`. It doesn't.
 

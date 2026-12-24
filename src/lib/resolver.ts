@@ -57,7 +57,7 @@ export function resolveCookieLocale(
 
 /** A query parameter of the request, or `null` while prerendering: a prerendered page has no
  *  query, and SvelteKit makes `url.searchParams` throw there. */
-function queryParam(url: URL, name: string): string | null {
+export function queryParam(url: URL, name: string): string | null {
 	try {
 		return url.searchParams.get(name);
 	} catch {

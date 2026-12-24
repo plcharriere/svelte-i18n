@@ -1186,6 +1186,50 @@ describe('getI18nPageData', () => {
 		expect(reads.length).toBeGreaterThan(0);
 	});
 
+	/** What SvelteKit sees the load read, and so what makes it run again. */
+	function readsOf(routeId: string | null, config: Partial<Parameters<typeof normalizeConfig>[0]>) {
+		setCurrentConfig(normalizeConfig({ defaultLocale: 'en', locales: { en: {}, fr: {} }, ...config }));
+		const url = new URL('http://x/fr/cart?q=1');
+		const reads: string[] = [];
+		let tracking = true;
+		const read = (name: string) => tracking && reads.push(name);
+		const { searchParams, pathname, href } = url;
+		Object.defineProperty(url, 'pathname', { get: () => (read('pathname'), pathname) });
+		Object.defineProperty(url, 'href', { get: () => (read('href'), href) });
+		Object.defineProperty(url, 'toString', { value: () => (read('href'), href) });
+		Object.defineProperty(url, 'searchParams', {
+			value: { get: (name: string) => (read(`?${name}`), searchParams.get(name)) }
+		});
+		const data = getI18nPageData({
+			locals,
+			url,
+			route: { get id() { return read('route'), routeId; } } as never,
+			params: new Proxy({}, { get: (_, name) => void read(`[${String(name)}]`) }),
+			untrack: (run) => {
+				tracking = false;
+				try {
+					return run();
+				} finally {
+					tracking = true;
+				}
+			}
+		});
+		return { reads, data };
+	}
+
+	it('reads only what the page data depends on: the route, its params, and the query parameters that count', () => {
+		const route = '/[[shop]]/(app)/[...path]/[id=int]-[size]';
+		const { reads, data } = readsOf(route, { mode: 'cookie', seo: { keepParams: ['page'] } });
+		expect(reads).toEqual(['route', '?lang', '[shop]', '[path]', '[id]', '[size]', '?page']);
+		expect(data.seo?.canonical).toBe('http://x/fr/cart?lang=fr');
+		expect(readsOf(route, { mode: 'cookie', seo: false }).reads).toEqual(['route', '?lang']);
+		expect(readsOf(null, { mode: 'domain', seo: false }).reads).toEqual(['route']);
+	});
+
+	it('reads the whole url in path mode, where only the path has the locale', () => {
+		expect(readsOf('/about', { mode: 'path' }).reads).toContain('pathname');
+	});
+
 	it('throws a setup error without the handle', () => {
 		expect(() => getI18nPageData({ locals: {} as never, url: new URL('http://x/') })).toThrow(
 			/createI18nHandle/
